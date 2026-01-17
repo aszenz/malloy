@@ -21,23 +21,23 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import snowflake, {
+import type {
   SnowflakeError,
   RowStatement,
   Connection,
   ConnectionOptions,
 } from 'snowflake-sdk';
-import {Pool, Options as PoolOptions} from 'generic-pool';
+import snowflake from 'snowflake-sdk';
+import type {Pool, Options as PoolOptions} from 'generic-pool';
 import * as toml from 'toml';
 import * as fs from 'fs';
 import * as path from 'path';
-import {Readable} from 'stream';
-import {
-  toAsyncGenerator,
-  QueryData,
-  QueryDataRow,
-  RunSQLOptions,
-} from '@malloydata/malloy';
+import type {Readable} from 'stream';
+import type {QueryData, QueryDataRow, RunSQLOptions} from '@malloydata/malloy';
+import {toAsyncGenerator} from '@malloydata/malloy';
+
+// Disable snowflake-sdk logging by default (issue #2565)
+snowflake.configure({logLevel: 'OFF'});
 
 export interface ConnectionConfigFile {
   // a toml file with snowflake connection settings
@@ -67,6 +67,8 @@ export class SnowflakeExecutor {
   private static defaultConnectionOptions = {
     clientSessionKeepAlive: true, // default = false
     clientSessionKeepAliveHeartbeatFrequency: 900, // default = 3600
+    // Return integers as native JS BigInt to preserve precision
+    jsTreatIntegerAsBigInt: true,
   };
 
   private pool_: Pool<Connection>;
@@ -92,6 +94,8 @@ export class SnowflakeExecutor {
         warehouse,
         database,
         schema,
+        // Return integers as native JS BigInt to preserve precision
+        jsTreatIntegerAsBigInt: true,
       };
     }
     return undefined;

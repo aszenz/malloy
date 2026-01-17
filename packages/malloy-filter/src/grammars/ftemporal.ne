@@ -10,11 +10,8 @@
 import moo from 'moo';
 import {temporalNot, joinTemporal, timeLiteral, mkUnits} from '../clause_utils';
 
-const temporal_lexer = moo.compile({
-  WS: /[ \t]+/,
-  id: {
-    match: /[a-zA-Z]+/,
-    type: moo.keywords({
+const kwList = moo.keywords(
+  {
       'AND': 'and',
       'OR': 'or',
       'NOT': 'not',
@@ -28,6 +25,8 @@ const temporal_lexer = moo.compile({
       'FROM': 'from',
       'BEFORE': 'before',
       'AFTER': 'after',
+      'THROUGH': 'through',
+      'STARTING': 'starting',
       'FOR': 'for',
       'TODAY': 'today',
       'YESTERDAY': 'yesterday',
@@ -55,17 +54,25 @@ const temporal_lexer = moo.compile({
       'FRIDAY': 'friday',
       'SATURDAY': 'saturday',
       'SUNDAY': 'sunday',
-    }),
+    }
+);
+
+const temporal_lexer = moo.compile({
+  WS: /[ \t]+/,
+  id: {
+    match: /[a-zA-Z]+/,
+    type: kw => kwList(kw.toLowerCase()),
   },
   oparen: '(',
   cparen: ')',
   comma: ',',
-  literal: /\d\d\d\d-\d\d-\d\d[ Tt]\d\d:\d\d(?::\d\d(?:[.,]\d*))/,
+  literal: /\d\d\d\d-\d\d-\d\d[ Tt]\d\d:\d\d(?::\d\d(?:[.,]\d*)?)/,
   lit_week: /\d\d\d\d-\d\d-\d\d-[Ww][Kk]/,
   lit_quarter: /\d\d\d\d-[qQ][1234]/,
+  lit_min: /\d\d\d\d-\d\d-\d\d[ Tt]\d\d:\d\d/,
   lit_hour: /\d\d\d\d-\d\d-\d\d[ Tt]\d\d/,
   lit_day: /\d\d\d\d-\d\d-\d\d/,
-  lit_month: /\d\d\d\d-\d\d-\d\d/,
+  lit_month: /\d\d\d\d-\d\d/,
   lit_year: /\d\d\d\d/,
   n: /\d+/,
 });
@@ -105,7 +112,9 @@ clause ->
   | parens {% (data) => data[0] %}
   | duration {% ([duration]) => ({operator: 'in_last', ...duration}) %}
   | %BEFORE moment {% ([_, moment]) => ({operator: 'before', before: moment }) %}
+  | %STARTING moment {% ([_, moment]) => ({operator: 'before', before: moment, not: true}) %}
   | %AFTER moment {% ([_, moment]) => ({operator: 'after', after: moment }) %}
+  | %THROUGH moment {% ([_, moment]) => ({operator: 'after', after: moment, not: true}) %}
   | moment %TO moment {% ([fromMoment, _, toMoment]) => ({operator: 'to', fromMoment, toMoment}) %}
   | moment %FOR duration {% ([moment, _, duration]) => ({...duration, operator: 'for', begin: moment}) %}
   | (%LAST|%NEXT) duration {% ([op, duration]) => ({operator: op[0].text, ...duration}) %}
@@ -132,6 +141,7 @@ moment ->
 timeLiteral ->
     %literal {% ([l]) => timeLiteral(l.text) %}
   | %lit_day {% ([l]) => timeLiteral(l.text, 'day') %}
+  | %lit_min {% ([l]) => timeLiteral(l.text, 'minute') %}
   | %lit_hour {% ([l]) => timeLiteral(l.text, 'hour') %}
   | %lit_month {% ([l]) => timeLiteral(l.text, 'month') %}
   | %lit_quarter {% ([l]) => timeLiteral(l.text, 'quarter') %}

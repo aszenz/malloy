@@ -1,9 +1,9 @@
 {
   "name": "@malloydata/render",
-  "version": "0.0.243",
+  "version": "0.0.336",
   "license": "MIT",
   "main": "dist/module/index.umd.js",
-  "types": "dist/index.d.ts",
+  "types": "dist/module/index.d.ts",
   "homepage": "https://github.com/malloydata/malloy#readme",
   "repository": {
     "type": "git",
@@ -13,56 +13,54 @@
     "node": ">=20"
   },
   "exports": {
-    ".": "./dist/module/index.umd.js",
-    "./webcomponent": "./dist/webcomponent/malloy-render.umd.js",
-    "./webcomponent/register": "./dist/register/register.umd.js"
+    ".": {
+      "types": "./dist/module/index.d.ts",
+      "default": "./dist/module/index.umd.js"
+    }
   },
   "scripts": {
-    "bundle_renderer": "node src/bundle/esbuild_bundler.js",
     "test": "jest --config=../../jest.config.js",
-    "build": "npm run build-types && npm run build-source && npm run build-webcomponent",
-    "clean": "tsc --build --clean",
+    "clean": "tsc --build --clean && rm -f tsconfig.tsbuildinfo",
     "prepublishOnly": "npm run build",
     "storybook": "rm -rf ./node_modules/.cache && storybook dev -p 6006",
     "storybook-windows": "del /s /q .\\node_modules\\.cache && storybook dev -p 6006",
     "build-storybook": "storybook build",
-    "build-source": "vite build --outDir 'dist/module' --config vite.config.ts",
-    "build-webcomponent": "vite build --outDir 'dist/webcomponent' --config vite.config.webcomponent.ts && vite build --outDir 'dist/register' --config vite.config.webcomponent-register.ts",
-    "build-types": "tsc --build --declaration --emitDeclarationOnly",
+    "build": "vite build --outDir 'dist/module' --config vite.config.mts",
     "generate-flow": "ts-node ../../scripts/gen-flow.ts"
   },
   "dependencies": {
-    "@malloydata/db-duckdb": "^0.0.243",
-    "@malloydata/malloy": "^0.0.243",
-    "@malloydata/malloy-interfaces": "^0.0.243",
-    "@malloydata/malloy-tag": "^0.0.243",
+    "@malloydata/malloy": "0.0.336",
+    "@malloydata/malloy-interfaces": "0.0.336",
+    "@malloydata/malloy-tag": "0.0.336",
     "@tanstack/solid-virtual": "^3.10.4",
-    "component-register": "^0.8.6",
     "lodash": "^4.17.20",
-    "luxon": "^2.4.0",
-    "solid-element": "^1.8.0",
+    "luxon": "^3.5.0",
     "solid-js": "^1.8.15",
     "ssf": "^0.11.2",
     "us-atlas": "^3.0.0",
-    "vega": "^5.21.0",
+    "vega": "^6.2.0",
+    "vega-interpreter": "^2.0.0",
     "vega-lite": "^5.2.0"
   },
   "devDependencies": {
-    "@storybook/addon-essentials": "^8.5.8",
-    "@storybook/addon-interactions": "^8.5.8",
-    "@storybook/addon-links": "^8.5.8",
-    "@storybook/blocks": "^8.5.8",
-    "@storybook/builder-vite": "^8.5.8",
-    "@storybook/html": "^8.5.8",
-    "@storybook/html-vite": "^8.5.8",
-    "@storybook/manager-api": "^8.5.8",
-    "@storybook/test": "^8.5.8",
-    "@storybook/theming": "^8.5.8",
-    "@storybook/types": "^8.5.8",
-    "@types/luxon": "^2.4.0",
-    "esbuild": "0.19.11",
-    "storybook": "^8.5.8",
+    "@malloydata/db-duckdb": "0.0.336",
+    "@storybook/addon-essentials": "^8.6.15",
+    "@storybook/addon-interactions": "^8.6.15",
+    "@storybook/addon-links": "^8.6.15",
+    "@storybook/blocks": "^8.6.15",
+    "@storybook/builder-vite": "^8.6.15",
+    "@storybook/html": "^8.6.15",
+    "@storybook/html-vite": "^8.6.15",
+    "@storybook/manager-api": "^8.6.15",
+    "@storybook/test": "^8.6.15",
+    "@storybook/theming": "^8.6.15",
+    "@storybook/types": "^8.6.15",
+    "@types/luxon": "^3.5.0",
+    "esbuild": "0.25.0",
+    "storybook": "^8.6.15",
     "vite": "^5.1.5",
-    "vite-plugin-solid": "^2.10.1"
+    "vite-plugin-dts": "^4.5.4",
+    "vite-plugin-solid": "^2.10.1",
+    "vite-tsconfig-paths": "^5.1.4"
   }
 }

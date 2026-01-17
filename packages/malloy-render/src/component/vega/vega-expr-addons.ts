@@ -6,10 +6,10 @@
  */
 
 import {expressionFunction} from 'vega';
-import {renderNumericField} from '../render-numeric-field';
-import {BrushData} from '../result-store/result-store';
-import {renderTimeString} from '../../util';
-import {NestField} from '../../data_tree';
+import {renderNumericField, renderDateTimeField} from '../render-numeric-field';
+import type {BrushData} from '../result-store/result-store';
+import {type RenderTimeStringOptions} from '../../util';
+import type {NestField} from '../../data_tree';
 
 if (!expressionFunction('renderMalloyNumber')) {
   expressionFunction(
@@ -17,7 +17,7 @@ if (!expressionFunction('renderMalloyNumber')) {
     (explore: NestField, fieldPath: string, value: number) => {
       if (explore) {
         const field = explore.fieldAt(fieldPath);
-        return field.isAtomic()
+        return field.isBasic()
           ? renderNumericField(field, value)
           : String(value);
       }
@@ -29,15 +29,25 @@ if (!expressionFunction('renderMalloyNumber')) {
 if (!expressionFunction('renderMalloyTime')) {
   expressionFunction(
     'renderMalloyTime',
-    (explore: NestField, fieldPath: string, value: number) => {
+    (
+      explore: NestField,
+      fieldPath: string,
+      value: number,
+      extractFormat?: string
+    ) => {
       if (explore) {
         const field = explore.fieldAt(fieldPath);
-        if (field.isTime())
-          return renderTimeString(
-            new Date(value),
-            field.isDate(),
-            field.timeframe
-          );
+        if (field.isTime()) {
+          const options: RenderTimeStringOptions = {
+            isDate: field.isDate(),
+            timeframe: field.timeframe,
+          };
+          if (extractFormat) {
+            options.extractFormat =
+              extractFormat as RenderTimeStringOptions['extractFormat'];
+          }
+          return renderDateTimeField(field, new Date(value), options);
+        }
       }
       return String(value);
     }

@@ -6,23 +6,26 @@
  */
 
 import * as Malloy from '@malloydata/malloy-interfaces';
-import {LogMessage, MalloyTranslator} from '../lang';
-import {ParseUpdate} from '../lang/parse-malloy';
-import {
+import type {LogMessage} from '../lang';
+import {MalloyTranslator} from '../lang';
+import type {ParseUpdate} from '../lang/parse-malloy';
+import type {
   AtomicFieldDef,
   AtomicTypeDef,
   FieldDef,
-  mkFieldDef,
   ModelDef,
-  QueryModel,
   SQLSourceDef,
+  StructDef,
   TableSourceDef,
 } from '../model';
-import {modelDefToModelInfo} from '../to_stable';
+import {isSourceDef, mkFieldDef, QueryModel, refIsStructDef} from '../model';
+import {modelDefToModelInfo, writeLiteralToTag} from '../to_stable';
 import {sqlKey} from '../model/sql_block';
-import {SQLSourceRequest} from '../lang/translate-response';
+import type {SQLSourceRequest} from '../lang/translate-response';
 import {annotationToTaglines} from '../annotation';
 import {Tag} from '@malloydata/malloy-tag';
+import {DEFAULT_LOG_RANGE, mapLogs, nodeToLiteralValue} from './util';
+import {Timer} from '../timing';
 
 // TODO find where this should go...
 function tableKey(connectionName: string, tablePath: string): string {
@@ -56,9 +59,10 @@ function makeTableSourceDef(
 
 function convertNumberSubtype(
   subtype?: Malloy.NumberSubtype
-): 'float' | 'integer' | undefined {
+): 'float' | 'integer' | 'bigint' | undefined {
   if (subtype === undefined) return undefined;
   if (subtype === 'decimal') return 'float';
+  if (subtype === 'bigint') return 'bigint';
   return 'integer';
 }
 
@@ -72,6 +76,8 @@ function typeDefFromField(type: Malloy.AtomicType): AtomicTypeDef {
       return {type: 'boolean'};
     case 'timestamp_type':
       return {type: 'timestamp', timeframe: type.timeframe};
+    case 'timestamptz_type':
+      return {type: 'timestamptz', timeframe: type.timeframe};
     case 'date_type':
       return {type: 'date', timeframe: type.timeframe};
     case 'sql_native_type':
@@ -103,7 +109,22 @@ function typeDefFromField(type: Malloy.AtomicType): AtomicTypeDef {
 
 function convertDimension(field: Malloy.DimensionInfo): AtomicFieldDef {
   const typeDef = typeDefFromField(field.type);
-  return mkFieldDef(typeDef, field.name);
+  return {
+    ...mkFieldDef(typeDef, field.name),
+    annotation:
+      field.annotations && field.annotations.length
+        ? {
+            notes: field.annotations?.map(a => ({
+              text: a.value,
+              // TODO correctly map the location of the annotation to the location of the table call...
+              at: {
+                url: '~internal~',
+                range: DEFAULT_LOG_RANGE,
+              },
+            })),
+          }
+        : undefined,
+  };
 }
 
 function convertTableField(field: Malloy.FieldInfo): AtomicFieldDef {
@@ -221,23 +242,26 @@ export type CompileResponse =
       modelDef: ModelDef;
       compilerNeeds?: undefined;
       logs?: LogMessage[];
+      timingInfo: Malloy.TimingInfo;
     }
   | {
       model?: undefined;
       modelDef?: undefined;
       compilerNeeds: Malloy.CompilerNeeds;
       logs?: LogMessage[];
+      timingInfo: Malloy.TimingInfo;
     }
   | {
       model?: undefined;
       modelDef?: undefined;
       compilerNeeds?: undefined;
       logs: LogMessage[];
+      timingInfo: Malloy.TimingInfo;
     };
 
 export function compileQuery(
   request: Malloy.CompileQueryRequest,
-  state?: CompileModelState
+  state?: CompileQueryState
 ): Malloy.CompileQueryResponse {
   state ??= newCompileQueryState(request);
   return statedCompileQuery(state);
@@ -248,6 +272,7 @@ export interface CompileModelState {
   translator: MalloyTranslator;
   done: boolean;
   hasSource: boolean;
+  excludeReferences: boolean;
 }
 
 export function updateCompileModelState(
@@ -261,7 +286,10 @@ export function updateCompileModelState(
     }
     if (!state.hasSource) {
       state.hasSource =
-        needs?.files?.some(f => f.url === state.translator.sourceURL) ?? false;
+        (needs?.files?.some(f => f.url === state.translator.sourceURL) ??
+          false) ||
+        (needs?.translations?.some(f => f.url === state.translator.sourceURL) ??
+          false);
     }
   }
   const update = compilerNeedsToUpdate(needs);
@@ -271,27 +299,35 @@ export function updateCompileModelState(
 function _newCompileModelState(
   modelURL: string,
   compilerNeeds?: Malloy.CompilerNeeds,
-  extendURL?: string
+  parseUpdate?: ParseUpdate | undefined,
+  extendURL?: string,
+  excludeReferences = false
 ): CompileModelState {
-  const translator = new MalloyTranslator(
-    modelURL,
-    null,
-    compilerNeedsToUpdate(compilerNeeds)
-  );
+  parseUpdate ??= compilerNeedsToUpdate(compilerNeeds);
+  const translator = new MalloyTranslator(modelURL, null, parseUpdate);
   const hasSource =
-    compilerNeeds?.files?.some(f => f.url === modelURL) ?? false;
+    (compilerNeeds?.files?.some(f => f.url === modelURL) ?? false) ||
+    (compilerNeeds?.translations?.some(t => t.url === modelURL) ?? false);
   if (extendURL) {
     return {
-      extending: _newCompileModelState(extendURL, compilerNeeds),
+      extending: _newCompileModelState(
+        extendURL,
+        compilerNeeds,
+        parseUpdate,
+        undefined,
+        excludeReferences
+      ),
       translator,
       done: false,
       hasSource,
+      excludeReferences,
     };
   } else {
     return {
       translator,
       done: false,
       hasSource,
+      excludeReferences,
     };
   }
 }
@@ -302,7 +338,9 @@ export function newCompileModelState(
   return _newCompileModelState(
     request.model_url,
     request.compiler_needs,
-    request.extend_model_url
+    undefined,
+    request.extend_model_url,
+    request.exclude_references
   );
 }
 
@@ -312,7 +350,9 @@ export function newCompileSourceState(
   return _newCompileModelState(
     request.model_url,
     request.compiler_needs,
-    request.extend_model_url
+    undefined,
+    request.extend_model_url,
+    request.exclude_references
   );
 }
 
@@ -343,12 +383,15 @@ export function statedCompileSource(
 }
 
 export function _statedCompileModel(state: CompileModelState): CompileResponse {
+  const timer = new Timer('compile_model');
   let extendingModel: ModelDef | undefined = undefined;
+  let extendingResult: CompileResponse | undefined = undefined;
   if (state.extending) {
     if (!state.extending.done) {
-      const extendingResult = _statedCompileModel(state.extending);
+      extendingResult = _statedCompileModel(state.extending);
+      timer.contribute([extendingResult.timingInfo]);
       if (!state.extending.done) {
-        return extendingResult;
+        return {...extendingResult, timingInfo: timer.stop()};
       }
     }
     extendingModel = state.extending.translator!.modelDef;
@@ -360,15 +403,24 @@ export function _statedCompileModel(state: CompileModelState): CompileResponse {
         [state.translator.sourceURL],
         undefined
       ),
+      timingInfo: timer.stop(),
     };
   }
+
   const result = state.translator.translate(extendingModel);
+  timer.incorporate(result.timingInfo);
   if (result.final) {
     state.done = true;
+    const timingInfo = timer.stop();
     if (result.modelDef) {
+      const model = modelDefToModelInfo(result.modelDef);
       return {
-        model: modelDefToModelInfo(result.modelDef),
-        modelDef: result.modelDef,
+        model,
+        modelDef: maybeExcludeReferences(
+          result.modelDef,
+          state.excludeReferences
+        ),
+        timingInfo,
       };
     } else {
       if (result.problems === undefined || result.problems.length === 0) {
@@ -376,6 +428,7 @@ export function _statedCompileModel(state: CompileModelState): CompileResponse {
       }
       return {
         logs: result.problems,
+        timingInfo,
       };
     }
   } else {
@@ -384,31 +437,20 @@ export function _statedCompileModel(state: CompileModelState): CompileResponse {
       result.urls,
       result.tables
     );
-    return {compilerNeeds, logs: result.problems};
+    const timingInfo = timer.stop();
+    return {compilerNeeds, logs: result.problems, timingInfo};
   }
 }
 
-export const DEFAULT_LOG_RANGE: Malloy.DocumentRange = {
-  start: {
-    line: 0,
-    character: 0,
-  },
-  end: {
-    line: 0,
-    character: 0,
-  },
-};
-
-export function mapLogs(
-  logs: LogMessage[],
-  defaultURL: string
-): Malloy.LogMessage[] {
-  return logs.map(log => ({
-    severity: log.severity,
-    message: log.message,
-    range: log.at?.range ?? DEFAULT_LOG_RANGE,
-    url: log.at?.url ?? defaultURL,
-  }));
+function maybeExcludeReferences(
+  modelDef: ModelDef,
+  excludeReferences: boolean
+): ModelDef {
+  if (!excludeReferences) return modelDef;
+  return {
+    ...modelDef,
+    references: undefined,
+  };
 }
 
 function wrapResponse(
@@ -417,20 +459,28 @@ function wrapResponse(
 ): Malloy.CompileModelResponse {
   const logs = response.logs ? mapLogs(response.logs, defaultURL) : undefined;
   if (response.compilerNeeds) {
-    return {compiler_needs: response.compilerNeeds, logs};
+    return {
+      compiler_needs: response.compilerNeeds,
+      logs,
+      timing_info: response.timingInfo,
+    };
   } else {
-    return {model: response.model, logs};
+    let translations: Array<Malloy.Translation> | undefined = undefined;
+    if (response.modelDef) {
+      translations = [
+        {
+          url: defaultURL,
+          compiled_model_json: JSON.stringify(response.modelDef),
+        },
+      ];
+    }
+    return {
+      model: response.model,
+      logs,
+      translations,
+      timing_info: response.timingInfo,
+    };
   }
-}
-
-function _compileModel(
-  modelURL: string,
-  compilerNeeds?: Malloy.CompilerNeeds,
-  extendURL?: string,
-  state?: CompileModelState
-): CompileResponse {
-  state ??= _newCompileModelState(modelURL, compilerNeeds, extendURL);
-  return _statedCompileModel(state);
 }
 
 export function compileModel(
@@ -469,11 +519,16 @@ function extractSource(
             range: DEFAULT_LOG_RANGE,
           },
         ],
+        timing_info: result.timingInfo,
       };
     }
-    return {source, logs};
+    return {source, logs, timing_info: result.timingInfo};
   } else {
-    return {compiler_needs: result.compilerNeeds, logs};
+    return {
+      compiler_needs: result.compilerNeeds,
+      logs,
+      timing_info: result.timingInfo,
+    };
   }
 }
 
@@ -489,10 +544,19 @@ export function hasErrors(log: Malloy.LogMessage[] | undefined) {
 
 // Given a URL to a model and the name of a source, run the indexing query
 
+export interface CompileQueryState extends CompileModelState {
+  defaultRowLimit?: number;
+}
+
 export function newCompileQueryState(
   request: Malloy.CompileQueryRequest
-): CompileModelState {
-  const queryMalloy = Malloy.queryToMalloy(request.query);
+): CompileQueryState {
+  const queryMalloy =
+    request.query_malloy ??
+    (request.query ? Malloy.queryToMalloy(request.query) : undefined);
+  if (queryMalloy === undefined) {
+    throw new Error('Expected either query or query_malloy');
+  }
   const needs = {
     ...(request.compiler_needs ?? {}),
   };
@@ -504,13 +568,24 @@ export function newCompileQueryState(
     },
     ...(needs.files ?? []),
   ];
-  return _newCompileModelState(queryURL, needs, request.model_url);
+  return {
+    ..._newCompileModelState(
+      queryURL,
+      needs,
+      undefined,
+      request.model_url,
+      request.exclude_references
+    ),
+    defaultRowLimit: request.default_row_limit,
+  };
 }
 
 export function statedCompileQuery(
-  state: CompileModelState
+  state: CompileQueryState
 ): Malloy.CompileQueryResponse {
+  const timer = new Timer('compile_query');
   const result = _statedCompileModel(state);
+  timer.incorporate(result.timingInfo);
   // TODO this can expose the internal URL... is there a better way to handle URL-less errors from the compiler?
   const defaultURL = state.translator.sourceURL;
   const logs = result.logs ? mapLogs(result.logs, defaultURL) : undefined;
@@ -518,6 +593,7 @@ export function statedCompileQuery(
     const queries = result.modelDef.queryList;
     if (queries.length === 0) {
       return {
+        timing_info: timer.stop(),
         logs: [
           ...(logs ?? []),
           {
@@ -534,17 +610,57 @@ export function statedCompileQuery(
     const schema = result.model.anonymous_queries[index].schema;
     const annotations = result.model.anonymous_queries[index].annotations ?? [];
     try {
+      const sqlTimer = new Timer('generate_sql');
       const queryModel = new QueryModel(result.modelDef);
-      const translatedQuery = queryModel.compileQuery(query);
+      const translatedQuery = queryModel.compileQuery(query, {
+        defaultRowLimit: state.defaultRowLimit,
+      });
+      timer.contribute([sqlTimer.stop()]);
       const modelAnnotations = annotationToTaglines(
         result.modelDef.annotation
       ).map(l => ({
         value: l,
       }));
+      let source: StructDef;
+      if (query.compositeResolvedSourceDef) {
+        source = query.compositeResolvedSourceDef;
+      } else {
+        if (refIsStructDef(query.structRef)) {
+          source = query.structRef;
+        } else {
+          source = result.modelDef.contents[query.structRef] as StructDef;
+        }
+      }
+
+      const sourceAnnotations = annotationToTaglines(source.annotation).map(
+        l => ({
+          value: l,
+        })
+      );
+      const sourceMetadataTag = Tag.withPrefix('#(malloy) ');
+      sourceMetadataTag.set(['source', 'name'], translatedQuery.sourceExplore);
+      const sourceArguments =
+        translatedQuery.sourceArguments ??
+        (isSourceDef(source) ? source.arguments : undefined);
+      if (sourceArguments) {
+        const args = Object.entries(sourceArguments);
+        for (let i = 0; i < args.length; i++) {
+          const [name, value] = args[i];
+          const literal: Malloy.LiteralValue | undefined = nodeToLiteralValue(
+            value.value
+          );
+          if (literal !== undefined) {
+            writeLiteralToTag(
+              sourceMetadataTag,
+              ['source', 'parameters', i, 'value'],
+              literal
+            );
+          }
+          sourceMetadataTag.set(['source', 'parameters', i, 'name'], name);
+        }
+      }
       annotations.push({
-        value: Tag.withPrefix('#(malloy) ')
-          .set(['source_name'], translatedQuery.sourceExplore)
-          .toString(),
+        value: sourceMetadataTag.toString(),
       });
       if (translatedQuery.queryName) {
         annotations.push({
@@ -553,18 +669,22 @@ export function statedCompileQuery(
             .toString(),
         });
       }
+      const timingInfo: Malloy.TimingInfo = timer.stop();
       return {
         result: {
           sql: translatedQuery.sql,
           schema,
           connection_name: translatedQuery.connectionName,
-          annotations: annotations.length > 0 ? annotations : undefined,
-          model_annotations:
-            modelAnnotations.length > 0 ? modelAnnotations : undefined,
+          annotations: annotationsOrUndefined(annotations),
+          model_annotations: annotationsOrUndefined(modelAnnotations),
           query_timezone: translatedQuery.queryTimezone,
+          source_annotations: annotationsOrUndefined(sourceAnnotations),
         },
+        default_row_limit_added: translatedQuery.defaultRowLimitAdded,
+        timing_info: timingInfo,
       };
     } catch (error) {
+      const timingInfo: Malloy.TimingInfo = timer.stop();
       return {
         logs: [
           ...(logs ?? []),
@@ -575,9 +695,20 @@ export function statedCompileQuery(
             range: DEFAULT_LOG_RANGE,
           },
         ],
+        timing_info: timingInfo,
       };
     }
   } else {
-    return {compiler_needs: result.compilerNeeds, logs};
+    return {
+      compiler_needs: result.compilerNeeds,
+      logs,
+      timing_info: timer.stop(),
+    };
   }
+}
+
+function annotationsOrUndefined(
+  annotations: Malloy.Annotation[]
+): Malloy.Annotation[] | undefined {
+  return annotations.length > 0 ? annotations : undefined;
 }

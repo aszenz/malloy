@@ -1,4 +1,4 @@
-import * as Malloy from './types';
+import type * as Malloy from './types';
 import {maybeQuoteIdentifier} from './util';
 
 export function queryToMalloy(
@@ -6,6 +6,14 @@ export function queryToMalloy(
   {tabWidth} = {tabWidth: 2}
 ): string {
   const fragments = queryToFragments(query);
+  return codeFromFragments(fragments, {tabWidth});
+}
+
+export function filterToMalloy(
+  filter: Malloy.Filter,
+  {tabWidth} = {tabWidth: 2}
+): string {
+  const fragments = filterToFragments(filter);
   return codeFromFragments(fragments, {tabWidth});
 }
 
@@ -64,8 +72,22 @@ function escapeString(str: string): {contents: string; quoteCharacter: string} {
   return {contents: str, quoteCharacter: '"'}; // TODO
 }
 
+function join(fragments: Fragment[], separator: string): Fragment[] {
+  const result: Fragment[] = [];
+  for (let i = 0; i < fragments.length; i++) {
+    const fragment = fragments[i];
+    result.push(fragment);
+    if (i < fragments.length - 1) {
+      result.push(separator);
+    }
+  }
+  return result;
+}
+
 function literalToFragments(literal: Malloy.LiteralValue): Fragment[] {
   switch (literal.kind) {
+    case 'filter_expression_literal':
+      return [quoteFilter(literal.filter_expression_value)];
     case 'boolean_literal':
       return [literal.boolean_value.toString()];
     case 'string_literal': {
@@ -81,80 +103,78 @@ function literalToFragments(literal: Malloy.LiteralValue): Fragment[] {
       return [
         serializeDateAsLiteral(
           parseDate(literal.date_value),
-          literal.granularity ?? 'day'
+          literal.granularity ?? 'day',
+          literal.timezone
         ),
       ];
     case 'timestamp_literal':
       return [
         serializeDateAsLiteral(
           parseDate(literal.timestamp_value),
-          literal.granularity ?? 'second'
+          literal.granularity ?? 'second',
+          literal.timezone
         ),
       ];
   }
 }
 
-function parseDate(date: string): Date {
-  return new Date(date);
-}
+function parseDate(date: string): string[] {
+  let parts: string[] | null;
 
-function digits(value: number, digits: number) {
-  return value.toString().padStart(digits, '0');
+  if ((parts = /(\d\d\d\d)-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)/.exec(date))) {
+    const [_, year, month, day, hours, minutes, seconds] = parts;
+    return [year, month, day, hours, minutes, seconds];
+  } else if ((parts = /(\d\d\d\d)-(\d\d)-(\d\d) (\d\d):(\d\d)/.exec(date))) {
+    const [_, year, month, day, hours, minutes] = parts;
+    return [year, month, day, hours, minutes, '00'];
+  } else if ((parts = /(\d\d\d\d)-(\d\d)-(\d\d) (\d\d)(?:00)?/.exec(date))) {
+    const [_, year, month, day, hours] = parts;
+    return [year, month, day, hours, '00', '00'];
+  } else if ((parts = /(\d\d\d\d)-(\d\d)-(\d\d)/.exec(date))) {
+    const [_, year, month, day] = parts;
+    return [year, month, day, '00', '00', '00'];
+  } else if ((parts = /(\d\d\d\d)-(\d\d)/.exec(date))) {
+    const [_, year, month] = parts;
+    return [year, month, '01', '00', '00', '00'];
+  } else if ((parts = /(\d\d\d\d)/.exec(date))) {
+    const [_, year] = parts;
+    return [year, '01', '01', '00', '00', '00'];
+  }
+  return ['1970', '01', '01', '00', '00', '00'];
 }
 
 function serializeDateAsLiteral(
-  date: Date,
-  granularity: Malloy.TimestampTimeframe
+  [year, month, day, hour, minute, second]: string[],
+  granularity: Malloy.TimestampTimeframe,
+  timezone: string | undefined
 ): string {
   switch (granularity) {
     case 'year': {
-      const year = digits(date.getUTCFullYear(), 4);
       return `@${year}`;
     }
     case 'quarter': {
-      const year = digits(date.getUTCFullYear(), 4);
-      const quarter = Math.floor(date.getUTCMonth() / 3) + 1;
+      const quarter = Math.floor(+month / 3) + 1;
       return `@${year}-Q${quarter}`;
     }
     case 'month': {
-      const year = digits(date.getUTCFullYear(), 2);
-      const month = digits(date.getUTCMonth() + 1, 2);
       return `@${year}-${month}`;
     }
     case 'week': {
-      const year = digits(date.getUTCFullYear(), 2);
-      const month = digits(date.getUTCMonth() + 1, 2);
-      const day = digits(date.getUTCDate(), 2);
-      return `@WK${year}-${month}-${day}`;
+      return `@${year}-${month}-${day}-WK`;
     }
     case 'day': {
-      const year = digits(date.getUTCFullYear(), 2);
-      const month = digits(date.getUTCMonth() + 1, 2);
-      const day = digits(date.getUTCDate(), 2);
       return `@${year}-${month}-${day}`;
     }
     case 'hour': {
-      const year = digits(date.getUTCFullYear(), 2);
-      const month = digits(date.getUTCMonth() + 1, 2);
-      const day = digits(date.getUTCDate(), 2);
-      const hour = digits(date.getUTCHours(), 2);
       return `@${year}-${month}-${day} ${hour}`;
     }
     case 'minute': {
-      const year = digits(date.getUTCFullYear(), 2);
-      const month = digits(date.getUTCMonth() + 1, 2);
-      const day = digits(date.getUTCDate(), 2);
-      const hour = digits(date.getUTCHours(), 2);
-      const minute = digits(date.getUTCMinutes(), 2);
       return `@${year}-${month}-${day} ${hour}:${minute}`;
     }
     case 'second': {
-      const year = digits(date.getUTCFullYear(), 2);
-      const month = digits(date.getUTCMonth() + 1, 2);
-      const day = digits(date.getUTCDate(), 2);
-      const hour = digits(date.getUTCHours(), 2);
-      const minute = digits(date.getUTCMinutes(), 2);
-      const second = digits(date.getUTCSeconds(), 2);
+      if (timezone !== undefined) {
+        return `@${year}-${month}-${day} ${hour}:${minute}:${second}[${timezone}]`;
+      }
       return `@${year}-${month}-${day} ${hour}:${minute}:${second}`;
     }
     default:
@@ -295,9 +315,15 @@ function groupedOperationsToFragments(
 ): Fragment[] {
   switch (operations[0].kind) {
     case 'aggregate':
-      return aggregateToFragments(operations as Malloy.Aggregate[]);
+      return fieldOperationToFragments(
+        operations as Malloy.Aggregate[],
+        'aggregate'
+      );
     case 'group_by':
-      return groupByToFragments(operations as Malloy.GroupBy[]);
+      return fieldOperationToFragments(
+        operations as Malloy.Aggregate[],
+        'group_by'
+      );
     case 'order_by':
       return orderByToFragments(operations as Malloy.OrderBy[]);
     case 'nest':
@@ -305,7 +331,16 @@ function groupedOperationsToFragments(
     case 'limit':
       return limitToFragments(operations as Malloy.Limit[]);
     case 'where':
-      return whereToFragments(operations as Malloy.Where[]);
+      return whereToFragments(operations as Malloy.FilterOperation[]);
+    case 'having':
+      return havingToFragments(operations as Malloy.FilterOperation[]);
+    case 'drill':
+      return drillToFragments(operations as Malloy.DrillOperation[]);
+    case 'calculate':
+      return fieldOperationToFragments(
+        operations as Malloy.Aggregate[],
+        'calculate'
+      );
   }
 }
 
@@ -365,11 +400,53 @@ function expressionToFragments(expression: Malloy.Expression): Fragment[] {
         ...referenceToFragments(expression.field_reference),
         ...wrap(' {', whereToFragments(expression.where), '}'),
       ];
+    case 'literal_value':
+      return literalToFragments(expression.literal_value);
+    case 'moving_average': {
+      const fragments = [
+        'avg_moving',
+        ...wrap(
+          '(',
+          [
+            ...referenceToFragments(expression.field_reference),
+            expression.rows_preceding !== undefined
+              ? `, ${expression.rows_preceding}`
+              : ', 0',
+            expression.rows_following !== undefined
+              ? `, ${expression.rows_following}`
+              : '',
+          ],
+          ')',
+          {spaces: false}
+        ),
+      ];
+
+      if (expression.partition_fields?.length) {
+        fragments.push(
+          ...wrap(
+            ' {',
+            [
+              'partition_by',
+              ': ',
+              ...join(
+                expression.partition_fields.flatMap(partitionField =>
+                  referenceToFragments(partitionField)
+                ),
+                ', '
+              ),
+            ],
+            '}'
+          )
+        );
+      }
+
+      return fragments;
+    }
   }
 }
 
-function groupByOrAggregateItemToFragments(
-  item: Malloy.GroupBy | Malloy.Aggregate,
+function fieldItemToFragments(
+  item: Malloy.GroupBy | Malloy.Aggregate | Malloy.CalculateOperation,
   hideAnnotations = false
 ): Fragment[] {
   const fragments: Fragment[] = [];
@@ -384,31 +461,22 @@ function groupByOrAggregateItemToFragments(
   return fragments;
 }
 
-function groupByToFragments(groupBy: Malloy.GroupBy[]): Fragment[] {
+function fieldOperationToFragments(
+  operation:
+    | Malloy.GroupBy[]
+    | Malloy.Aggregate[]
+    | Malloy.CalculateOperation[],
+  label: string
+): Fragment[] {
   const fragments: Fragment[] = [];
-  const hoistAnnotations = groupBy.length === 1;
+  const hoistAnnotations = operation.length === 1;
   if (hoistAnnotations) {
-    fragments.push(...annotationsToFragments(groupBy[0].field.annotations));
+    fragments.push(...annotationsToFragments(operation[0].field.annotations));
   }
   fragments.push(
     ...formatBlock(
-      'group_by',
-      groupBy.map(i => groupByOrAggregateItemToFragments(i, hoistAnnotations))
-    )
-  );
-  return fragments;
-}
-
-function aggregateToFragments(groupBy: Malloy.GroupBy[]): Fragment[] {
-  const fragments: Fragment[] = [];
-  const hoistAnnotations = groupBy.length === 1;
-  if (hoistAnnotations) {
-    fragments.push(...annotationsToFragments(groupBy[0].field.annotations));
-  }
-  fragments.push(
-    ...formatBlock(
-      'aggregate',
-      groupBy.map(i => groupByOrAggregateItemToFragments(i, hoistAnnotations))
+      label,
+      operation.map(i => fieldItemToFragments(i, hoistAnnotations))
     )
   );
   return fragments;
@@ -479,8 +547,16 @@ function limitToFragments(limits: Malloy.Limit[]): Fragment[] {
   return fragments;
 }
 
-function whereToFragments(where: Malloy.Where[]): Fragment[] {
-  return formatBlock('where', where.map(whereItemToFragments));
+function whereToFragments(where: Malloy.FilterOperation[]): Fragment[] {
+  return formatBlock('where', where.map(filterOperationItemToFragments), ',');
+}
+
+function drillToFragments(drill: Malloy.DrillOperation[]): Fragment[] {
+  return formatBlock('drill', drill.map(filterOperationItemToFragments), ',');
+}
+
+function havingToFragments(having: Malloy.FilterOperation[]): Fragment[] {
+  return formatBlock('having', having.map(filterOperationItemToFragments), ',');
 }
 
 const FILTER_QUOTES = ['`', "'", '"']; // technically , '"""', "'''" are valid too, but they're ugly
@@ -517,15 +593,27 @@ function escapeFilter(filter: string, quote: string): string {
   return result;
 }
 
-function whereItemToFragments(whereItem: Malloy.Where): Fragment[] {
-  switch (whereItem.filter.kind) {
+function filterToFragments(filter: Malloy.Filter): Fragment[] {
+  switch (filter.kind) {
     case 'filter_string':
       return [
-        ...referenceToFragments(whereItem.filter.field_reference),
+        ...expressionToFragments(filter.expression),
         ' ~ ',
-        quoteFilter(whereItem.filter.filter),
+        quoteFilter(filter.filter),
+      ];
+    case 'literal_equality':
+      return [
+        ...expressionToFragments(filter.expression),
+        ' = ',
+        ...literalToFragments(filter.value),
       ];
   }
+}
+
+function filterOperationItemToFragments(
+  whereItem: Malloy.FilterOperation
+): Fragment[] {
+  return filterToFragments(whereItem.filter);
 }
 
 function annotationsToFragments(

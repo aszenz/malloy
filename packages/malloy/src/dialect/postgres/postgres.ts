@@ -22,26 +22,32 @@
  */
 
 import {indent} from '../../model/utils';
-import {
+import type {
   Sampling,
+  AtomicTypeDef,
+  TypecastExpr,
+  MeasureTimeExpr,
+  BasicAtomicTypeDef,
+  RecordLiteralNode,
+  ArrayLiteralNode,
+  TimeExtractExpr,
+  TimestampUnit,
+} from '../../model/malloy_types';
+import {
   isSamplingEnable,
   isSamplingPercent,
   isSamplingRows,
-  AtomicTypeDef,
-  TimeDeltaExpr,
-  TypecastExpr,
-  MeasureTimeExpr,
-  LeafAtomicTypeDef,
-  RecordLiteralNode,
-  ArrayLiteralNode,
+  TD,
 } from '../../model/malloy_types';
+import type {DialectFunctionOverloadDef} from '../functions';
+import {expandOverrideMap, expandBlueprintMap} from '../functions';
 import {
-  DialectFunctionOverloadDef,
-  expandOverrideMap,
-  expandBlueprintMap,
-} from '../functions';
-import {DialectFieldList, FieldReferenceType, QueryInfo} from '../dialect';
-import {PostgresBase} from '../pg_impl';
+  qtz,
+  type DialectFieldList,
+  type FieldReferenceType,
+  type QueryInfo,
+} from '../dialect';
+import {PostgresBase, timeExtractMap} from '../pg_impl';
 import {POSTGRES_DIALECT_FUNCTIONS} from './dialect_functions';
 import {POSTGRES_MALLOY_STANDARD_OVERLOADS} from './function_overrides';
 
@@ -63,18 +69,19 @@ const inSeconds: Record<string, number> = {
   'week': 7 * 24 * 3600,
 };
 
-const postgresToMalloyTypes: {[key: string]: LeafAtomicTypeDef} = {
+// TODO there needs be an audit of this data structure
+const postgresToMalloyTypes: {[key: string]: BasicAtomicTypeDef} = {
   'character varying': {type: 'string'},
   'name': {type: 'string'},
   'text': {type: 'string'},
   'date': {type: 'date'},
   'integer': {type: 'number', numberType: 'integer'},
-  'bigint': {type: 'number', numberType: 'integer'},
+  'bigint': {type: 'number', numberType: 'bigint'},
   'double precision': {type: 'number', numberType: 'float'},
-  'timestamp without time zone': {type: 'timestamp'}, // maybe not
+  'timestamp without time zone': {type: 'timestamp'},
+  'timestamp with time zone': {type: 'timestamptz'},
   'oid': {type: 'string'},
   'boolean': {type: 'boolean'},
-  // ARRAY: "string",
   'timestamp': {type: 'timestamp'},
   '"char"': {type: 'string'},
   'character': {type: 'string'},
@@ -97,7 +104,7 @@ export class PostgresDialect extends PostgresBase {
   udfPrefix = 'pg_temp.__udf';
   hasFinalStage = true;
   divisionIsInteger = true;
-  supportsSumDistinctFunction = false;
+  supportsSumDistinctFunction = true;
   unnestWithNumbers = false;
   defaultSampling = {rows: 50000};
   supportUnnestArrayAgg = true;
@@ -133,9 +140,8 @@ export class PostgresDialect extends PostgresBase {
       .map(
         f =>
           `\n  ${f.sqlExpression}${
-            f.type === 'number' ? `::${this.defaultNumberType}` : ''
+            f.typeDef.type === 'number' ? `::${this.defaultNumberType}` : ''
           } as ${f.sqlOutputName}`
-        //`${f.sqlExpression} ${f.type} as ${f.sqlOutputName}`
       )
       .join(', ');
   }
@@ -143,16 +149,10 @@ export class PostgresDialect extends PostgresBase {
   sqlAggregateTurtle(
     groupSet: number,
     fieldList: DialectFieldList,
-    orderBy: string | undefined,
-    limit: number | undefined
+    orderBy: string | undefined
   ): string {
-    let tail = '';
-    if (limit !== undefined) {
-      tail += `[1:${limit}]`;
-    }
     const fields = this.mapFields(fieldList);
-    // return `(ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x) ${orderBy} ) FILTER (WHERE group_set=${groupSet}))${tail}`;
-    return `COALESCE(TO_JSONB((ARRAY_AGG((SELECT TO_JSONB(__x) FROM (SELECT ${fields}\n  ) as __x) ${orderBy} ) FILTER (WHERE group_set=${groupSet}))${tail}),'[]'::JSONB)`;
+    return `COALESCE(TO_JSONB((ARRAY_AGG((SELECT TO_JSONB(__x) FROM (SELECT ${fields}\n  ) as __x) ${orderBy} ) FILTER (WHERE group_set=${groupSet}))),'[]'::JSONB)`;
   }
 
   sqlAnyValueTurtle(groupSet: number, fieldList: DialectFieldList): string {
@@ -177,41 +177,6 @@ export class PostgresDialect extends PostgresBase {
     const fields = this.mapFields(fieldList);
     return `TO_JSONB((ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x)) FILTER (WHERE group_set=${groupSet}))[1])`;
   }
-
-  // UNNEST((select ARRAY((SELECT ROW(gen_random_uuid()::text, state, airport_count) FROM UNNEST(base.by_state) as by_state(state text, airport_count numeric, by_fac_type record[]))))) as by_state(__distinct_key text, state text, airport_count numeric)
-
-  // sqlUnnestAlias(
-  //   source: string,
-  //   alias: string,
-  //   fieldList: DialectFieldList,
-  //   needDistinctKey: boolean
-  // ): string {
-  //   const fields = [];
-  //   for (const f of fieldList) {
-  //     let t = undefined;
-  //     switch (f.type) {
-  //       case "string":
-  //         t = "text";
-  //         break;
-  //       case "number":
-  //         t = this.defaultNumberType;
-  //         break;
-  //       case "struct":
-  //         t = "record[]";
-  //         break;
-  //     }
-  //     fields.push(`${f.sqlOutputName} ${t || f.type}`);
-  //   }
-  //   if (needDistinctKey) {
-  //     return `UNNEST((select ARRAY((SELECT ROW(gen_random_uuid()::text, ${fieldList
-  //       .map((f) => f.sqlOutputName)
-  //       .join(", ")}) FROM UNNEST(${source}) as ${alias}(${fields.join(
-  //       ", "
-  //     )}))))) as ${alias}(__distinct_key text, ${fields.join(", ")})`;
-  //   } else {
-  //     return `UNNEST(${source}) as ${alias}(${fields.join(", ")})`;
-  //   }
-  // }
 
   sqlUnnestAlias(
     source: string,
@@ -265,6 +230,7 @@ export class PostgresDialect extends PostgresBase {
         case 'array':
         case 'record':
         case 'array[record]':
+        case 'sql native':
           ret = `JSONB_EXTRACT_PATH(${parentAlias},'${childName}')`;
           break;
       }
@@ -292,8 +258,9 @@ export class PostgresDialect extends PostgresBase {
     )}\n$$ LANGUAGE SQL;\n`;
   }
 
+  //
   sqlCreateFunctionCombineLastStage(lastStageName: string): string {
-    return `SELECT JSONB_AGG(__stage0) FROM ${lastStageName}\n`;
+    return `SELECT JSONB_AGG(${lastStageName}) FROM ${lastStageName}\n`;
   }
 
   sqlFinalStage(lastStageName: string, _fields: string[]): string {
@@ -311,18 +278,30 @@ export class PostgresDialect extends PostgresBase {
     throw new Error('Not implemented Yet');
   }
 
-  sqlAlterTimeExpr(df: TimeDeltaExpr): string {
-    let timeframe = df.units;
-    let n = df.kids.delta.sql;
-    if (timeframe === 'quarter') {
-      timeframe = 'month';
-      n = `${n}*3`;
-    } else if (timeframe === 'week') {
-      timeframe = 'day';
-      n = `${n}*7`;
+  sqlOffsetTime(
+    expr: string,
+    op: '+' | '-',
+    magnitude: string,
+    unit: TimestampUnit,
+    _typeDef: AtomicTypeDef,
+    _inCivilTime: boolean,
+    _timezone?: string
+  ): string {
+    // Convert quarter/week to supported units
+    let offsetUnit = unit;
+    let offsetMag = magnitude;
+    if (unit === 'quarter') {
+      offsetUnit = 'month';
+      offsetMag = `(${magnitude})*3`;
+    } else if (unit === 'week') {
+      offsetUnit = 'day';
+      offsetMag = `(${magnitude})*7`;
     }
-    const interval = `make_interval(${pgMakeIntervalMap[timeframe]}=>${n})`;
-    return `(${df.kids.base.sql})${df.op}${interval}`;
+
+    // Map to make_interval parameter name
+    const intervalParam = pgMakeIntervalMap[offsetUnit];
+    const interval = `make_interval(${intervalParam}=>(${offsetMag})::integer)`;
+    return `(${expr} ${op} ${interval})`;
   }
 
   sqlCast(qi: QueryInfo, cast: TypecastExpr): string {
@@ -348,14 +327,35 @@ export class PostgresDialect extends PostgresBase {
     throw new Error(`Unknown or unhandled postgres time unit: ${df.units}`);
   }
 
+  // This looks like a partial implementation of a method similar to how DuckDB
+  // does symmetric aggregates, which was abandoned. Leaving it in here for now
+  // in case the original author wants to pick it up again.
+  // sqlSumDistinct(key: string, value: string, funcName: string): string {
+  //   // return `sum_distinct(list({key:${key}, val: ${value}}))`;
+  //   return `(
+  //     SELECT ${funcName}((a::json->>'f2')::DOUBLE PRECISION) as value
+  //     FROM (
+  //       SELECT UNNEST(array_agg(distinct row_to_json(row(${key},${value}))::text)) a
+  //     ) a
+  //   )`;
+  // }
+
   sqlSumDistinct(key: string, value: string, funcName: string): string {
-    // return `sum_distinct(list({key:${key}, val: ${value}}))`;
-    return `(
-      SELECT ${funcName}((a::json->>'f2')::DOUBLE PRECISION) as value
-      FROM (
-        SELECT UNNEST(array_agg(distinct row_to_json(row(${key},${value}))::text)) a
-      ) a
-    )`;
+    const hashKey = this.sqlSumDistinctHashedKey(key);
+
+    // PostgreSQL requires CAST to NUMERIC before ROUND, which is different
+    // than the generic implementation of sqlSumDistinct, but is OK in
+    // PostgreSQL because NUMERIC has arbitrary precision.
+    const roundedValue = `ROUND(CAST(COALESCE(${value}, 0) AS NUMERIC), 9)`;
+    const sumSQL = `SUM(DISTINCT ${roundedValue} + ${hashKey}) - SUM(DISTINCT ${hashKey})`;
+    const ret = `CAST(${sumSQL} AS DOUBLE PRECISION)`;
+
+    if (funcName === 'SUM') {
+      return ret;
+    } else if (funcName === 'AVG') {
+      return `(${ret})/NULLIF(COUNT(DISTINCT CASE WHEN ${value} IS NOT NULL THEN ${key} END), 0)`;
+    }
+    throw new Error(`Unknown Symmetric Aggregate function ${funcName}`);
   }
 
   // TODO this does not preserve the types of the arguments, meaning we have to hack
@@ -416,6 +416,8 @@ export class PostgresDialect extends PostgresBase {
     if (malloyType.type === 'number') {
       if (malloyType.numberType === 'integer') {
         return 'integer';
+      } else if (malloyType.numberType === 'bigint') {
+        return 'bigint';
       } else {
         return 'double precision';
       }
@@ -425,7 +427,8 @@ export class PostgresDialect extends PostgresBase {
     return malloyType.type;
   }
 
-  sqlTypeToMalloyType(sqlType: string): LeafAtomicTypeDef {
+  sqlTypeToMalloyType(rawSqlType: string): BasicAtomicTypeDef {
+    const sqlType = rawSqlType.toLowerCase();
     // Remove trailing params
     const baseSqlType = sqlType.match(/^([\w\s]+)/)?.at(0) ?? sqlType;
     return (
@@ -464,5 +467,22 @@ export class PostgresDialect extends PostgresBase {
   sqlLiteralArray(lit: ArrayLiteralNode): string {
     const array = lit.kids.values.map(val => val.sql);
     return 'JSONB_BUILD_ARRAY(' + array.join(',') + ')';
+  }
+
+  sqlTimeExtractExpr(qi: QueryInfo, from: TimeExtractExpr): string {
+    const units = timeExtractMap[from.units] || from.units;
+    let extractFrom = from.e.sql;
+    if (TD.isAnyTimestamp(from.e.typeDef)) {
+      const tz = qtz(qi);
+      if (tz) {
+        extractFrom = `(${extractFrom}::TIMESTAMPTZ AT TIME ZONE '${tz}')`;
+      }
+    }
+
+    // PostgreSQL before 14 returns a double precision for EXTRACT, cast to integer
+    // since it is common to pass an extraction to mod ( like in fitler expressions )
+    const extracted = `EXTRACT(${units} FROM ${extractFrom})::integer`;
+
+    return from.units === 'day_of_week' ? `(${extracted}+1)` : `(${extracted})`;
   }
 }

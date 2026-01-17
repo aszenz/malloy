@@ -22,7 +22,7 @@ type MalloyInterfaceType =
       fields: Record<string, MalloyInterfaceFieldType>;
     }
   | {name: string; type: 'union'; options: Record<string, string>}
-  | {name: string; type: 'enum'; values: string[]};
+  | {name: string; type: 'enum'; values: Record<string, number>};
 
 export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
   'Aggregate': {
@@ -118,6 +118,7 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       'timestamp_type': 'TimestampType',
       'array_type': 'ArrayType',
       'record_type': 'RecordType',
+      'timestamptz_type': 'TimestamptzType',
     },
   },
   'BooleanCell': {
@@ -146,6 +147,43 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
     'type': 'struct',
     'name': 'BooleanType',
     'fields': {},
+  },
+  'CalculateInfo': {
+    'type': 'struct',
+    'name': 'CalculateInfo',
+    'fields': {
+      'name': {
+        'type': 'string',
+        'optional': false,
+        'array': false,
+      },
+      'type': {
+        'type': 'AtomicType',
+        'optional': false,
+        'array': false,
+      },
+      'annotations': {
+        'type': 'Annotation',
+        'array': true,
+        'optional': true,
+      },
+    },
+  },
+  'CalculateOperation': {
+    'type': 'struct',
+    'name': 'CalculateOperation',
+    'fields': {
+      'name': {
+        'type': 'string',
+        'optional': false,
+        'array': false,
+      },
+      'field': {
+        'type': 'Field',
+        'optional': false,
+        'array': false,
+      },
+    },
   },
   'Cell': {
     'type': 'union',
@@ -177,6 +215,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'exclude_references': {
+        'type': 'boolean',
+        'optional': true,
+        'array': false,
+      },
       'compiler_needs': {
         'type': 'CompilerNeeds',
         'optional': true,
@@ -203,6 +246,16 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'translations': {
+        'type': 'Translation',
+        'array': true,
+        'optional': true,
+      },
+      'timing_info': {
+        'type': 'TimingInfo',
+        'optional': true,
+        'array': false,
+      },
     },
   },
   'CompileQueryRequest': {
@@ -216,7 +269,22 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
       'query': {
         'type': 'Query',
-        'optional': false,
+        'optional': true,
+        'array': false,
+      },
+      'query_malloy': {
+        'type': 'string',
+        'optional': true,
+        'array': false,
+      },
+      'default_row_limit': {
+        'type': 'number',
+        'optional': true,
+        'array': false,
+      },
+      'exclude_references': {
+        'type': 'boolean',
+        'optional': true,
         'array': false,
       },
       'compiler_needs': {
@@ -235,6 +303,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'default_row_limit_added': {
+        'type': 'number',
+        'optional': true,
+        'array': false,
+      },
       'logs': {
         'type': 'LogMessage',
         'array': true,
@@ -242,6 +315,16 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
       'compiler_needs': {
         'type': 'CompilerNeeds',
+        'optional': true,
+        'array': false,
+      },
+      'translations': {
+        'type': 'Translation',
+        'array': true,
+        'optional': true,
+      },
+      'timing_info': {
+        'type': 'TimingInfo',
         'optional': true,
         'array': false,
       },
@@ -263,6 +346,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
       'extend_model_url': {
         'type': 'string',
+        'optional': true,
+        'array': false,
+      },
+      'exclude_references': {
+        'type': 'boolean',
         'optional': true,
         'array': false,
       },
@@ -289,6 +377,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
       'compiler_needs': {
         'type': 'CompilerNeeds',
+        'optional': true,
+        'array': false,
+      },
+      'timing_info': {
+        'type': 'TimingInfo',
         'optional': true,
         'array': false,
       },
@@ -374,12 +467,23 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'timezone': {
+        'type': 'string',
+        'optional': true,
+        'array': false,
+      },
     },
   },
   'DateTimeframe': {
     'type': 'enum',
     'name': 'DateTimeframe',
-    'values': ['year', 'quarter', 'month', 'week', 'day'],
+    'values': {
+      'year': 1,
+      'quarter': 2,
+      'month': 3,
+      'week': 4,
+      'day': 5,
+    },
   },
   'DateType': {
     'type': 'struct',
@@ -445,6 +549,17 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
     },
   },
+  'DrillOperation': {
+    'type': 'struct',
+    'name': 'DrillOperation',
+    'fields': {
+      'filter': {
+        'type': 'Filter',
+        'optional': false,
+        'array': false,
+      },
+    },
+  },
   'Expression': {
     'type': 'union',
     'name': 'Expression',
@@ -452,6 +567,8 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       'field_reference': 'Reference',
       'time_truncation': 'TimeTruncationFieldReference',
       'filtered_field': 'FilteredField',
+      'literal_value': 'LiteralValueExpression',
+      'moving_average': 'MovingAverage',
     },
   },
   'Field': {
@@ -478,6 +595,7 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       'measure': 'MeasureInfo',
       'join': 'JoinInfo',
       'view': 'ViewInfo',
+      'calculate': 'CalculateInfo',
     },
   },
   'File': {
@@ -506,14 +624,48 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
     'name': 'Filter',
     'options': {
       'filter_string': 'FilterStringApplication',
+      'literal_equality': 'LiteralEqualityComparison',
+    },
+  },
+  'FilterExpressionLiteral': {
+    'type': 'struct',
+    'name': 'FilterExpressionLiteral',
+    'fields': {
+      'filter_expression_value': {
+        'type': 'string',
+        'optional': false,
+        'array': false,
+      },
+    },
+  },
+  'FilterExpressionType': {
+    'type': 'struct',
+    'name': 'FilterExpressionType',
+    'fields': {
+      'filter_type': {
+        'type': 'FilterableType',
+        'optional': false,
+        'array': false,
+      },
+    },
+  },
+  'FilterOperation': {
+    'type': 'struct',
+    'name': 'FilterOperation',
+    'fields': {
+      'filter': {
+        'type': 'Filter',
+        'optional': false,
+        'array': false,
+      },
     },
   },
   'FilterStringApplication': {
     'type': 'struct',
     'name': 'FilterStringApplication',
     'fields': {
-      'field_reference': {
-        'type': 'Reference',
+      'expression': {
+        'type': 'Expression',
         'optional': false,
         'array': false,
       },
@@ -522,6 +674,18 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': false,
         'array': false,
       },
+    },
+  },
+  'FilterableType': {
+    'type': 'union',
+    'name': 'FilterableType',
+    'options': {
+      'string_type': 'StringType',
+      'boolean_type': 'BooleanType',
+      'number_type': 'NumberType',
+      'date_type': 'DateType',
+      'timestamp_type': 'TimestampType',
+      'timestamptz_type': 'TimestamptzType',
     },
   },
   'FilteredField': {
@@ -534,7 +698,7 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'array': false,
       },
       'where': {
-        'type': 'Where',
+        'type': 'FilterOperation',
         'array': true,
         'optional': false,
       },
@@ -609,6 +773,22 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
     },
   },
+  'LiteralEqualityComparison': {
+    'type': 'struct',
+    'name': 'LiteralEqualityComparison',
+    'fields': {
+      'expression': {
+        'type': 'Expression',
+        'optional': false,
+        'array': false,
+      },
+      'value': {
+        'type': 'LiteralValue',
+        'optional': false,
+        'array': false,
+      },
+    },
+  },
   'LiteralValue': {
     'type': 'union',
     'name': 'LiteralValue',
@@ -619,6 +799,18 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       'timestamp_literal': 'TimestampLiteral',
       'boolean_literal': 'BooleanLiteral',
       'null_literal': 'NullLiteral',
+      'filter_expression_literal': 'FilterExpressionLiteral',
+    },
+  },
+  'LiteralValueExpression': {
+    'type': 'struct',
+    'name': 'LiteralValueExpression',
+    'fields': {
+      'literal_value': {
+        'type': 'LiteralValue',
+        'optional': false,
+        'array': false,
+      },
     },
   },
   'Location': {
@@ -666,7 +858,12 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
   'LogSeverity': {
     'type': 'enum',
     'name': 'LogSeverity',
-    'values': ['debug', 'info', 'warn', 'error'],
+    'values': {
+      'debug': 1,
+      'info': 2,
+      'warn': 3,
+      'error': 4,
+    },
   },
   'MeasureInfo': {
     'type': 'struct',
@@ -718,6 +915,32 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
     },
   },
+  'MovingAverage': {
+    'type': 'struct',
+    'name': 'MovingAverage',
+    'fields': {
+      'field_reference': {
+        'type': 'Reference',
+        'optional': false,
+        'array': false,
+      },
+      'rows_preceding': {
+        'type': 'number',
+        'optional': true,
+        'array': false,
+      },
+      'rows_following': {
+        'type': 'number',
+        'optional': true,
+        'array': false,
+      },
+      'partition_fields': {
+        'type': 'Reference',
+        'array': true,
+        'optional': true,
+      },
+    },
+  },
   'Nest': {
     'type': 'struct',
     'name': 'Nest',
@@ -753,6 +976,16 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': false,
         'array': false,
       },
+      'subtype': {
+        'type': 'NumberSubtype',
+        'optional': true,
+        'array': false,
+      },
+      'string_value': {
+        'type': 'string',
+        'optional': true,
+        'array': false,
+      },
     },
   },
   'NumberLiteral': {
@@ -764,12 +997,21 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': false,
         'array': false,
       },
+      'string_value': {
+        'type': 'string',
+        'optional': true,
+        'array': false,
+      },
     },
   },
   'NumberSubtype': {
     'type': 'enum',
     'name': 'NumberSubtype',
-    'values': ['integer', 'decimal'],
+    'values': {
+      'integer': 1,
+      'decimal': 2,
+      'bigint': 3,
+    },
   },
   'NumberType': {
     'type': 'struct',
@@ -801,7 +1043,10 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
   'OrderByDirection': {
     'type': 'enum',
     'name': 'OrderByDirection',
-    'values': ['asc', 'desc'],
+    'values': {
+      'asc': 1,
+      'desc': 2,
+    },
   },
   'ParameterInfo': {
     'type': 'struct',
@@ -813,7 +1058,7 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'array': false,
       },
       'type': {
-        'type': 'AtomicType',
+        'type': 'ParameterType',
         'optional': false,
         'array': false,
       },
@@ -822,6 +1067,23 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+    },
+  },
+  'ParameterType': {
+    'type': 'union',
+    'name': 'ParameterType',
+    'options': {
+      'string_type': 'StringType',
+      'boolean_type': 'BooleanType',
+      'number_type': 'NumberType',
+      'json_type': 'JSONType',
+      'sql_native_type': 'SQLNativeType',
+      'date_type': 'DateType',
+      'timestamp_type': 'TimestampType',
+      'array_type': 'ArrayType',
+      'record_type': 'RecordType',
+      'filter_expression_type': 'FilterExpressionType',
+      'timestamptz_type': 'TimestamptzType',
     },
   },
   'ParameterValue': {
@@ -1019,7 +1281,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
   'Relationship': {
     'type': 'enum',
     'name': 'Relationship',
-    'values': ['one', 'many', 'cross'],
+    'values': {
+      'one': 1,
+      'many': 2,
+      'cross': 3,
+    },
   },
   'Result': {
     'type': 'struct',
@@ -1060,6 +1326,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'source_annotations': {
+        'type': 'Annotation',
+        'array': true,
+        'optional': true,
+      },
     },
   },
   'RunIndexQueryRequest': {
@@ -1074,6 +1345,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       'source_name': {
         'type': 'string',
         'optional': false,
+        'array': false,
+      },
+      'exclude_references': {
+        'type': 'boolean',
+        'optional': true,
         'array': false,
       },
       'compiler_needs': {
@@ -1097,6 +1373,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'timing_info': {
+        'type': 'TimingInfo',
+        'optional': true,
+        'array': false,
+      },
     },
   },
   'RunQueryRequest': {
@@ -1110,7 +1391,22 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
       'query': {
         'type': 'Query',
-        'optional': false,
+        'optional': true,
+        'array': false,
+      },
+      'query_malloy': {
+        'type': 'string',
+        'optional': true,
+        'array': false,
+      },
+      'default_row_limit': {
+        'type': 'number',
+        'optional': true,
+        'array': false,
+      },
+      'exclude_references': {
+        'type': 'boolean',
+        'optional': true,
         'array': false,
       },
       'compiler_needs': {
@@ -1129,6 +1425,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'default_row_limit_added': {
+        'type': 'number',
+        'optional': true,
+        'array': false,
+      },
       'logs': {
         'type': 'LogMessage',
         'array': true,
@@ -1136,6 +1437,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       },
       'compiler_needs': {
         'type': 'CompilerNeeds',
+        'optional': true,
+        'array': false,
+      },
+      'timing_info': {
+        'type': 'TimingInfo',
         'optional': true,
         'array': false,
       },
@@ -1310,21 +1616,26 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'optional': true,
         'array': false,
       },
+      'timezone': {
+        'type': 'string',
+        'optional': true,
+        'array': false,
+      },
     },
   },
   'TimestampTimeframe': {
     'type': 'enum',
     'name': 'TimestampTimeframe',
-    'values': [
-      'year',
-      'quarter',
-      'month',
-      'week',
-      'day',
-      'hour',
-      'minute',
-      'second',
-    ],
+    'values': {
+      'year': 1,
+      'quarter': 2,
+      'month': 3,
+      'week': 4,
+      'day': 5,
+      'hour': 6,
+      'minute': 7,
+      'second': 8,
+    },
   },
   'TimestampType': {
     'type': 'struct',
@@ -1334,6 +1645,38 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'type': 'TimestampTimeframe',
         'optional': true,
         'array': false,
+      },
+    },
+  },
+  'TimestamptzType': {
+    'type': 'struct',
+    'name': 'TimestamptzType',
+    'fields': {
+      'timeframe': {
+        'type': 'TimestampTimeframe',
+        'optional': true,
+        'array': false,
+      },
+    },
+  },
+  'TimingInfo': {
+    'type': 'struct',
+    'name': 'TimingInfo',
+    'fields': {
+      'name': {
+        'type': 'string',
+        'optional': false,
+        'array': false,
+      },
+      'duration_ms': {
+        'type': 'number',
+        'optional': false,
+        'array': false,
+      },
+      'detailed_timing': {
+        'type': 'TimingInfo',
+        'array': true,
+        'optional': true,
       },
     },
   },
@@ -1429,8 +1772,11 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
       'aggregate': 'Aggregate',
       'order_by': 'OrderBy',
       'limit': 'Limit',
-      'where': 'Where',
+      'where': 'FilterOperation',
       'nest': 'Nest',
+      'having': 'FilterOperation',
+      'drill': 'DrillOperation',
+      'calculate': 'CalculateOperation',
     },
   },
   'ViewRefinement': {
@@ -1457,17 +1803,6 @@ export const MALLOY_INTERFACE_TYPES: Record<string, MalloyInterfaceType> = {
         'type': 'ViewOperation',
         'array': true,
         'optional': false,
-      },
-    },
-  },
-  'Where': {
-    'type': 'struct',
-    'name': 'Where',
-    'fields': {
-      'filter': {
-        'type': 'Filter',
-        'optional': false,
-        'array': false,
       },
     },
   },
@@ -1507,7 +1842,8 @@ export type AtomicTypeType =
   | 'date_type'
   | 'timestamp_type'
   | 'array_type'
-  | 'record_type';
+  | 'record_type'
+  | 'timestamptz_type';
 
 export type AtomicType =
   | AtomicTypeWithStringType
@@ -1518,7 +1854,8 @@ export type AtomicType =
   | AtomicTypeWithDateType
   | AtomicTypeWithTimestampType
   | AtomicTypeWithArrayType
-  | AtomicTypeWithRecordType;
+  | AtomicTypeWithRecordType
+  | AtomicTypeWithTimestamptzType;
 
 export type AtomicTypeWithStringType = {kind: 'string_type'} & StringType;
 
@@ -1542,6 +1879,10 @@ export type AtomicTypeWithArrayType = {kind: 'array_type'} & ArrayType;
 
 export type AtomicTypeWithRecordType = {kind: 'record_type'} & RecordType;
 
+export type AtomicTypeWithTimestamptzType = {
+  kind: 'timestamptz_type';
+} & TimestamptzType;
+
 export type BooleanCell = {
   boolean_value: boolean;
 };
@@ -1551,6 +1892,17 @@ export type BooleanLiteral = {
 };
 
 export type BooleanType = {};
+
+export type CalculateInfo = {
+  name: string;
+  type: AtomicType;
+  annotations?: Array<Annotation>;
+};
+
+export type CalculateOperation = {
+  name: string;
+  field: Field;
+};
 
 export type CellType =
   | 'string_cell'
@@ -1599,6 +1951,7 @@ export type CellWithSQLNativeCell = {kind: 'sql_native_cell'} & SQLNativeCell;
 export type CompileModelRequest = {
   model_url: string;
   extend_model_url?: string;
+  exclude_references?: boolean;
   compiler_needs?: CompilerNeeds;
 };
 
@@ -1606,24 +1959,33 @@ export type CompileModelResponse = {
   model?: ModelInfo;
   logs?: Array<LogMessage>;
   compiler_needs?: CompilerNeeds;
+  translations?: Array<Translation>;
+  timing_info?: TimingInfo;
 };
 
 export type CompileQueryRequest = {
   model_url: string;
-  query: Query;
+  query?: Query;
+  query_malloy?: string;
+  default_row_limit?: number;
+  exclude_references?: boolean;
   compiler_needs?: CompilerNeeds;
 };
 
 export type CompileQueryResponse = {
   result?: Result;
+  default_row_limit_added?: number;
   logs?: Array<LogMessage>;
   compiler_needs?: CompilerNeeds;
+  translations?: Array<Translation>;
+  timing_info?: TimingInfo;
 };
 
 export type CompileSourceRequest = {
   model_url: string;
   name: string;
   extend_model_url?: string;
+  exclude_references?: boolean;
   compiler_needs?: CompilerNeeds;
 };
 
@@ -1631,6 +1993,7 @@ export type CompileSourceResponse = {
   source?: SourceInfo;
   logs?: Array<LogMessage>;
   compiler_needs?: CompilerNeeds;
+  timing_info?: TimingInfo;
 };
 
 export type CompilerNeeds = {
@@ -1661,6 +2024,7 @@ export type DateCell = {
 export type DateLiteral = {
   date_value: string;
   granularity?: DateTimeframe;
+  timezone?: string;
 };
 
 export type DateTimeframe = 'year' | 'quarter' | 'month' | 'week' | 'day';
@@ -1685,15 +2049,23 @@ export type DocumentRange = {
   end: DocumentPosition;
 };
 
+export type DrillOperation = {
+  filter: Filter;
+};
+
 export type ExpressionType =
   | 'field_reference'
   | 'time_truncation'
-  | 'filtered_field';
+  | 'filtered_field'
+  | 'literal_value'
+  | 'moving_average';
 
 export type Expression =
   | ExpressionWithFieldReference
   | ExpressionWithTimeTruncation
-  | ExpressionWithFilteredField;
+  | ExpressionWithFilteredField
+  | ExpressionWithLiteralValue
+  | ExpressionWithMovingAverage;
 
 export type ExpressionWithFieldReference = {
   kind: 'field_reference';
@@ -1707,18 +2079,32 @@ export type ExpressionWithFilteredField = {
   kind: 'filtered_field';
 } & FilteredField;
 
+export type ExpressionWithLiteralValue = {
+  kind: 'literal_value';
+} & LiteralValueExpression;
+
+export type ExpressionWithMovingAverage = {
+  kind: 'moving_average';
+} & MovingAverage;
+
 export type Field = {
   expression: Expression;
   annotations?: Array<Annotation>;
 };
 
-export type FieldInfoType = 'dimension' | 'measure' | 'join' | 'view';
+export type FieldInfoType =
+  | 'dimension'
+  | 'measure'
+  | 'join'
+  | 'view'
+  | 'calculate';
 
 export type FieldInfo =
   | FieldInfoWithDimension
   | FieldInfoWithMeasure
   | FieldInfoWithJoin
-  | FieldInfoWithView;
+  | FieldInfoWithView
+  | FieldInfoWithCalculate;
 
 export type FieldInfoWithDimension = {kind: 'dimension'} & DimensionInfo;
 
@@ -1728,28 +2114,80 @@ export type FieldInfoWithJoin = {kind: 'join'} & JoinInfo;
 
 export type FieldInfoWithView = {kind: 'view'} & ViewInfo;
 
+export type FieldInfoWithCalculate = {kind: 'calculate'} & CalculateInfo;
+
 export type File = {
   url: string;
   contents?: string;
   invalidation_key?: string;
 };
 
-export type FilterType = 'filter_string';
+export type FilterType = 'filter_string' | 'literal_equality';
 
-export type Filter = FilterWithFilterString;
+export type Filter = FilterWithFilterString | FilterWithLiteralEquality;
 
 export type FilterWithFilterString = {
   kind: 'filter_string';
 } & FilterStringApplication;
 
+export type FilterWithLiteralEquality = {
+  kind: 'literal_equality';
+} & LiteralEqualityComparison;
+
+export type FilterExpressionLiteral = {
+  filter_expression_value: string;
+};
+
+export type FilterExpressionType = {
+  filter_type: FilterableType;
+};
+
+export type FilterOperation = {
+  filter: Filter;
+};
+
 export type FilterStringApplication = {
-  field_reference: Reference;
+  expression: Expression;
   filter: string;
 };
 
+export type FilterableTypeType =
+  | 'string_type'
+  | 'boolean_type'
+  | 'number_type'
+  | 'date_type'
+  | 'timestamp_type'
+  | 'timestamptz_type';
+
+export type FilterableType =
+  | FilterableTypeWithStringType
+  | FilterableTypeWithBooleanType
+  | FilterableTypeWithNumberType
+  | FilterableTypeWithDateType
+  | FilterableTypeWithTimestampType
+  | FilterableTypeWithTimestamptzType;
+
+export type FilterableTypeWithStringType = {kind: 'string_type'} & StringType;
+
+export type FilterableTypeWithBooleanType = {
+  kind: 'boolean_type';
+} & BooleanType;
+
+export type FilterableTypeWithNumberType = {kind: 'number_type'} & NumberType;
+
+export type FilterableTypeWithDateType = {kind: 'date_type'} & DateType;
+
+export type FilterableTypeWithTimestampType = {
+  kind: 'timestamp_type';
+} & TimestampType;
+
+export type FilterableTypeWithTimestamptzType = {
+  kind: 'timestamptz_type';
+} & TimestamptzType;
+
 export type FilteredField = {
   field_reference: Reference;
-  where: Array<Where>;
+  where: Array<FilterOperation>;
 };
 
 export type GroupBy = {
@@ -1774,13 +2212,19 @@ export type Limit = {
   limit: number;
 };
 
+export type LiteralEqualityComparison = {
+  expression: Expression;
+  value: LiteralValue;
+};
+
 export type LiteralValueType =
   | 'string_literal'
   | 'number_literal'
   | 'date_literal'
   | 'timestamp_literal'
   | 'boolean_literal'
-  | 'null_literal';
+  | 'null_literal'
+  | 'filter_expression_literal';
 
 export type LiteralValue =
   | LiteralValueWithStringLiteral
@@ -1788,7 +2232,8 @@ export type LiteralValue =
   | LiteralValueWithDateLiteral
   | LiteralValueWithTimestampLiteral
   | LiteralValueWithBooleanLiteral
-  | LiteralValueWithNullLiteral;
+  | LiteralValueWithNullLiteral
+  | LiteralValueWithFilterExpressionLiteral;
 
 export type LiteralValueWithStringLiteral = {
   kind: 'string_literal';
@@ -1809,6 +2254,14 @@ export type LiteralValueWithBooleanLiteral = {
 } & BooleanLiteral;
 
 export type LiteralValueWithNullLiteral = {kind: 'null_literal'} & NullLiteral;
+
+export type LiteralValueWithFilterExpressionLiteral = {
+  kind: 'filter_expression_literal';
+} & FilterExpressionLiteral;
+
+export type LiteralValueExpression = {
+  literal_value: LiteralValue;
+};
 
 export type Location = {
   url: string;
@@ -1846,6 +2299,13 @@ export type ModelInfo = {
   anonymous_queries: Array<AnonymousQueryInfo>;
 };
 
+export type MovingAverage = {
+  field_reference: Reference;
+  rows_preceding?: number;
+  rows_following?: number;
+  partition_fields?: Array<Reference>;
+};
+
 export type Nest = {
   name?: string;
   view: View;
@@ -1857,13 +2317,16 @@ export type NullLiteral = {};
 
 export type NumberCell = {
   number_value: number;
+  subtype?: NumberSubtype;
+  string_value?: string;
 };
 
 export type NumberLiteral = {
   number_value: number;
+  string_value?: string;
 };
 
-export type NumberSubtype = 'integer' | 'decimal';
+export type NumberSubtype = 'integer' | 'decimal' | 'bigint';
 
 export type NumberType = {
   subtype?: NumberSubtype;
@@ -1878,9 +2341,65 @@ export type OrderByDirection = 'asc' | 'desc';
 
 export type ParameterInfo = {
   name: string;
-  type: AtomicType;
+  type: ParameterType;
   default_value?: LiteralValue;
 };
+
+export type ParameterTypeType =
+  | 'string_type'
+  | 'boolean_type'
+  | 'number_type'
+  | 'json_type'
+  | 'sql_native_type'
+  | 'date_type'
+  | 'timestamp_type'
+  | 'array_type'
+  | 'record_type'
+  | 'filter_expression_type'
+  | 'timestamptz_type';
+
+export type ParameterType =
+  | ParameterTypeWithStringType
+  | ParameterTypeWithBooleanType
+  | ParameterTypeWithNumberType
+  | ParameterTypeWithJSONType
+  | ParameterTypeWithSQLNativeType
+  | ParameterTypeWithDateType
+  | ParameterTypeWithTimestampType
+  | ParameterTypeWithArrayType
+  | ParameterTypeWithRecordType
+  | ParameterTypeWithFilterExpressionType
+  | ParameterTypeWithTimestamptzType;
+
+export type ParameterTypeWithStringType = {kind: 'string_type'} & StringType;
+
+export type ParameterTypeWithBooleanType = {kind: 'boolean_type'} & BooleanType;
+
+export type ParameterTypeWithNumberType = {kind: 'number_type'} & NumberType;
+
+export type ParameterTypeWithJSONType = {kind: 'json_type'} & JSONType;
+
+export type ParameterTypeWithSQLNativeType = {
+  kind: 'sql_native_type';
+} & SQLNativeType;
+
+export type ParameterTypeWithDateType = {kind: 'date_type'} & DateType;
+
+export type ParameterTypeWithTimestampType = {
+  kind: 'timestamp_type';
+} & TimestampType;
+
+export type ParameterTypeWithArrayType = {kind: 'array_type'} & ArrayType;
+
+export type ParameterTypeWithRecordType = {kind: 'record_type'} & RecordType;
+
+export type ParameterTypeWithFilterExpressionType = {
+  kind: 'filter_expression_type';
+} & FilterExpressionType;
+
+export type ParameterTypeWithTimestamptzType = {
+  kind: 'timestamptz_type';
+} & TimestamptzType;
 
 export type ParameterValue = {
   name: string;
@@ -1976,29 +2495,37 @@ export type Result = {
   annotations?: Array<Annotation>;
   model_annotations?: Array<Annotation>;
   query_timezone?: string;
+  source_annotations?: Array<Annotation>;
 };
 
 export type RunIndexQueryRequest = {
   model_url: string;
   source_name: string;
+  exclude_references?: boolean;
   compiler_needs?: CompilerNeeds;
 };
 
 export type RunIndexQueryResponse = {
   result?: Result;
   compiler_needs?: CompilerNeeds;
+  timing_info?: TimingInfo;
 };
 
 export type RunQueryRequest = {
   model_url: string;
-  query: Query;
+  query?: Query;
+  query_malloy?: string;
+  default_row_limit?: number;
+  exclude_references?: boolean;
   compiler_needs?: CompilerNeeds;
 };
 
 export type RunQueryResponse = {
   result?: Result;
+  default_row_limit_added?: number;
   logs?: Array<LogMessage>;
   compiler_needs?: CompilerNeeds;
+  timing_info?: TimingInfo;
 };
 
 export type SQLNativeCell = {
@@ -2054,6 +2581,7 @@ export type TimestampCell = {
 export type TimestampLiteral = {
   timestamp_value: string;
   granularity?: TimestampTimeframe;
+  timezone?: string;
 };
 
 export type TimestampTimeframe =
@@ -2068,6 +2596,16 @@ export type TimestampTimeframe =
 
 export type TimestampType = {
   timeframe?: TimestampTimeframe;
+};
+
+export type TimestamptzType = {
+  timeframe?: TimestampTimeframe;
+};
+
+export type TimingInfo = {
+  name: string;
+  duration_ms: number;
+  detailed_timing?: Array<TimingInfo>;
 };
 
 export type Translation = {
@@ -2122,7 +2660,10 @@ export type ViewOperationType =
   | 'order_by'
   | 'limit'
   | 'where'
-  | 'nest';
+  | 'nest'
+  | 'having'
+  | 'drill'
+  | 'calculate';
 
 export type ViewOperation =
   | ViewOperationWithGroupBy
@@ -2130,7 +2671,10 @@ export type ViewOperation =
   | ViewOperationWithOrderBy
   | ViewOperationWithLimit
   | ViewOperationWithWhere
-  | ViewOperationWithNest;
+  | ViewOperationWithNest
+  | ViewOperationWithHaving
+  | ViewOperationWithDrill
+  | ViewOperationWithCalculate;
 
 export type ViewOperationWithGroupBy = {kind: 'group_by'} & GroupBy;
 
@@ -2140,9 +2684,17 @@ export type ViewOperationWithOrderBy = {kind: 'order_by'} & OrderBy;
 
 export type ViewOperationWithLimit = {kind: 'limit'} & Limit;
 
-export type ViewOperationWithWhere = {kind: 'where'} & Where;
+export type ViewOperationWithWhere = {kind: 'where'} & FilterOperation;
 
 export type ViewOperationWithNest = {kind: 'nest'} & Nest;
+
+export type ViewOperationWithHaving = {kind: 'having'} & FilterOperation;
+
+export type ViewOperationWithDrill = {kind: 'drill'} & DrillOperation;
+
+export type ViewOperationWithCalculate = {
+  kind: 'calculate';
+} & CalculateOperation;
 
 export type ViewRefinement = {
   base: ViewDefinition;
@@ -2151,8 +2703,4 @@ export type ViewRefinement = {
 
 export type ViewSegment = {
   operations: Array<ViewOperation>;
-};
-
-export type Where = {
-  filter: Filter;
 };

@@ -5,15 +5,17 @@
  * LICENSE file in the root directory of this source tree.
  */
 import * as Malloy from '@malloydata/malloy-interfaces';
-import {Tag, TagSetValue} from '@malloydata/malloy-tag';
+import type {TagSetValue} from '@malloydata/malloy-tag';
+import {Tag} from '@malloydata/malloy-tag';
 import * as Filter from '@malloydata/malloy-filter';
 
-export type FilterType = 'string' | 'boolean' | 'number' | 'temporal';
 export type ParsedFilter =
-  | {kind: 'string'; parsed: Filter.StringClause | null}
-  | {kind: 'number'; parsed: Filter.NumberClause | null}
-  | {kind: 'boolean'; parsed: Filter.BooleanClause | null}
-  | {kind: 'temporal'; parsed: Filter.TemporalClause | null};
+  | {kind: 'string'; parsed: Filter.StringFilter | null}
+  | {kind: 'number'; parsed: Filter.NumberFilter | null}
+  | {kind: 'boolean'; parsed: Filter.BooleanFilter | null}
+  | {kind: 'date'; parsed: Filter.TemporalFilter | null}
+  | {kind: 'timestamp'; parsed: Filter.TemporalFilter | null}
+  | {kind: 'timestamptz'; parsed: Filter.TemporalFilter | null};
 
 export type PathSegment = number | string;
 export type Path = PathSegment[];
@@ -29,14 +31,14 @@ type NonOptionalASTNode<T> = T extends undefined ? never : ASTNode<T>;
 type LiteralOrNode<T> = T extends string
   ? T
   : T extends number
-  ? T
-  : T extends string[]
-  ? T
-  : T extends boolean
-  ? T
-  : undefined extends T
-  ? NonOptionalASTNode<T> | undefined
-  : ASTNode<T>;
+    ? T
+    : T extends string[]
+      ? T
+      : T extends boolean
+        ? T
+        : undefined extends T
+          ? NonOptionalASTNode<T> | undefined
+          : ASTNode<T>;
 
 abstract class ASTNode<T> {
   /**
@@ -85,13 +87,13 @@ abstract class ASTNode<T> {
         if (node instanceof ASTParameterValueList) return node;
         throw new Error('Not an ASTParameterValueList');
       },
-      Where(): ASTWhere {
-        if (node instanceof ASTWhere) return node;
-        throw new Error('Not an ASTWhere');
+      FilterOperation(): ASTFilterOperation {
+        if (node instanceof ASTFilterOperation) return node;
+        throw new Error('Not an ASTFilterOperation');
       },
-      WhereList(): ASTWhereList {
-        if (node instanceof ASTWhereList) return node;
-        throw new Error('Not an ASTWhereList');
+      FilterOperationList(): ASTFilterOperationList {
+        if (node instanceof ASTFilterOperationList) return node;
+        throw new Error('Not an ASTFilterOperationList');
       },
       ParameterValue(): ASTParameterValue {
         if (node instanceof ASTParameterValue) return node;
@@ -196,11 +198,11 @@ abstract class ASTNode<T> {
       ParameterValueList(path: Path): ASTParameterValueList {
         return node.findAny(path).as.ParameterValueList();
       },
-      Where(path: Path): ASTWhere {
-        return node.findAny(path).as.Where();
+      FilterOperation(path: Path): ASTFilterOperation {
+        return node.findAny(path).as.FilterOperation();
       },
-      WhereList(path: Path): ASTWhereList {
-        return node.findAny(path).as.WhereList();
+      FilterOperationList(path: Path): ASTFilterOperationList {
+        return node.findAny(path).as.FilterOperationList();
       },
       ParameterValue(path: Path): ASTParameterValue {
         return node.findAny(path).as.ParameterValue();
@@ -293,18 +295,60 @@ abstract class ASTNode<T> {
     name: string,
     path: string[] | undefined
   ) {
-    let current = schema;
+    return ASTNode._schemaTryGet(schema, name, path, false);
+  }
+
+  /**
+   * @internal
+   */
+  static schemaTryGetDrillField(
+    schema: Malloy.Schema,
+    name: string,
+    path: string[] | undefined
+  ) {
+    return ASTNode._schemaTryGet(schema, name, path, true);
+  }
+
+  /**
+   * @internal
+   */
+  private static _schemaTryGet(
+    schema: Malloy.Schema,
+    name: string,
+    path: string[] | undefined,
+    isDrill: boolean
+  ) {
+    let current = schema.fields;
     for (const part of path ?? []) {
-      const field = current.fields.find(f => f.name === part);
+      const field = current.find(f => f.name === part);
       if (field === undefined) {
         throw new Error(`${part} not found`);
       }
-      if (field.kind !== 'join') {
-        throw new Error(`${part} is not a join`);
+      if (field.kind === 'join' || (isDrill && field.kind === 'view')) {
+        current = field.schema.fields;
+        continue;
       }
-      current = field.schema;
+      if (field.kind === 'dimension' || field.kind === 'measure') {
+        if (field.type.kind === 'record_type') {
+          current = field.type.fields.map(f => ({
+            kind: field.kind,
+            ...f,
+          }));
+          continue;
+        } else if (
+          field.type.kind === 'array_type' &&
+          field.type.element_type.kind === 'record_type'
+        ) {
+          current = field.type.element_type.fields.map(f => ({
+            kind: field.kind,
+            ...f,
+          }));
+          continue;
+        }
+      }
+      throw new Error(`${part} is not a join, record, or repeated record`);
     }
-    const field = current.fields.find(f => f.name === name);
+    const field = current.find(f => f.name === name);
     return field;
   }
 
@@ -317,6 +361,21 @@ abstract class ASTNode<T> {
     path: string[] | undefined
   ) {
     const field = ASTNode.schemaTryGet(schema, name, path);
+    if (field === undefined) {
+      throw new Error(`${name} not found`);
+    }
+    return field;
+  }
+
+  /**
+   * @internal
+   */
+  static schemaGetDrillField(
+    schema: Malloy.Schema,
+    name: string,
+    path: string[] | undefined
+  ) {
+    const field = ASTNode.schemaTryGetDrillField(schema, name, path);
     if (field === undefined) {
       throw new Error(`${name} not found`);
     }
@@ -674,6 +733,7 @@ export class ASTQuery
     this.edit();
     const annotations = new ASTAnnotationList([]);
     this.children.annotations = annotations;
+    annotations.parent = this;
     return annotations;
   }
 
@@ -932,7 +992,10 @@ export interface IASTReference extends ASTAny {
    * @param name The name of the parameter to set
    * @param value The value of the parameter to set
    */
-  setParameter(name: string, value: RawLiteralValue): void;
+  setParameter(
+    name: string,
+    value: RawLiteralValue | Malloy.LiteralValue
+  ): void;
 
   tryGetParameter(name: string): ASTParameterValue | undefined;
 
@@ -1002,8 +1065,13 @@ export class ASTReference
   static setParameter(
     reference: IASTReference,
     name: string,
-    value: RawLiteralValue
+    value: RawLiteralValue | Malloy.LiteralValue
   ) {
+    const existing = ASTReference.tryGetParameter(reference, name);
+    if (existing !== undefined) {
+      existing.value = ASTLiteralValue.from(ASTLiteralValue.makeLiteral(value));
+      return;
+    }
     return reference.getOrAddParameters().addParameter(name, value);
   }
 
@@ -1019,11 +1087,14 @@ export class ASTReference
     }
   }
 
-  public getOrAddParameters() {
+  public getOrAddParameters(): ASTParameterValueList {
     return ASTReference.getOrAddParameters(this);
   }
 
-  public setParameter(name: string, value: RawLiteralValue) {
+  public setParameter(
+    name: string,
+    value: RawLiteralValue | Malloy.LiteralValue
+  ) {
     return ASTReference.setParameter(this, name, value);
   }
 
@@ -1036,7 +1107,8 @@ type ASTFieldReferenceParent =
   | ASTFilterWithFilterString
   | ASTOrderByViewOperation
   | ASTTimeTruncationExpression
-  | ASTFilteredFieldExpression;
+  | ASTFilteredFieldExpression
+  | ASTFilterWithLiteralEquality;
 
 export class ASTFieldReference extends ASTReference {
   /**
@@ -1049,19 +1121,17 @@ export class ASTFieldReference extends ASTReference {
       parent instanceof ASTTimeTruncationExpression
     ) {
       return parent.field.segment;
-    } else if (parent instanceof ASTFilterWithFilterString) {
-      const grand = parent.parent as ASTWhere | ASTWhereViewOperation;
-      if (grand instanceof ASTWhere) {
-        return grand.list.expression.field.segment;
-      } else {
-        return grand.list.segment;
-      }
+    } else if (
+      parent instanceof ASTFilterWithFilterString ||
+      parent instanceof ASTFilterWithLiteralEquality
+    ) {
+      return parent.segment;
     } else {
       return parent.list.segment;
     }
   }
 
-  private getReferenceSchema() {
+  private getReferenceSchema(): Malloy.Schema {
     if (this.parent instanceof ASTOrderByViewOperation) {
       return this.segment.getOutputSchema();
     }
@@ -1089,12 +1159,12 @@ export class ASTParameterValueList extends ASTListNode<
     return this.children;
   }
 
-  addParameter(name: string, value: RawLiteralValue) {
+  addParameter(name: string, value: RawLiteralValue | Malloy.LiteralValue) {
     // TODO validate that the parameter is valid (name and type)
     this.add(
       new ASTParameterValue({
         name,
-        value: LiteralValueAST.makeLiteral(value),
+        value: ASTLiteralValue.makeLiteral(value),
       })
     );
   }
@@ -1110,12 +1180,21 @@ export class ASTParameterValue extends ASTObjectNode<
   constructor(public parameter: Malloy.ParameterValue) {
     super(parameter, {
       name: parameter.name,
-      value: LiteralValueAST.from(parameter.value),
+      value: ASTLiteralValue.from(parameter.value),
     });
   }
 
   get name() {
     return this.children.name;
+  }
+
+  get value() {
+    return this.children.value;
+  }
+
+  set value(value: ASTLiteralValue) {
+    this.edit();
+    this.children.value = value;
   }
 }
 
@@ -1125,8 +1204,9 @@ export type ASTLiteralValue =
   | ASTBooleanLiteralValue
   | ASTDateLiteralValue
   | ASTTimestampLiteralValue
+  | ASTFilterExpressionLiteralValue
   | ASTNullLiteralValue;
-export const LiteralValueAST = {
+export const ASTLiteralValue = {
   from(value: Malloy.LiteralValue) {
     switch (value.kind) {
       case 'string_literal':
@@ -1141,10 +1221,16 @@ export const LiteralValueAST = {
         return new ASTTimestampLiteralValue(value);
       case 'null_literal':
         return new ASTNullLiteralValue(value);
+      case 'filter_expression_literal':
+        return new ASTFilterExpressionLiteralValue(value);
     }
   },
-  makeLiteral(value: RawLiteralValue): Malloy.LiteralValue {
-    if (typeof value === 'string') {
+  makeLiteral(
+    value: RawLiteralValue | Malloy.LiteralValue
+  ): Malloy.LiteralValue {
+    if (value !== null && typeof value === 'object' && 'kind' in value) {
+      return value;
+    } else if (typeof value === 'string') {
       return {
         kind: 'string_literal',
         string_value: value,
@@ -1198,6 +1284,12 @@ export class ASTStringLiteralValue extends ASTObjectNode<
       string_value: node.string_value,
     });
   }
+
+  get fieldType(): Malloy.AtomicType {
+    return {
+      kind: 'string_type',
+    };
+  }
 }
 
 export class ASTNullLiteralValue extends ASTObjectNode<
@@ -1212,6 +1304,10 @@ export class ASTNullLiteralValue extends ASTObjectNode<
     super(node, {
       kind: node.kind,
     });
+  }
+
+  get fieldType(): undefined {
+    return undefined;
   }
 }
 
@@ -1230,6 +1326,15 @@ export class ASTNumberLiteralValue extends ASTObjectNode<
       number_value: node.number_value,
     });
   }
+
+  get fieldType(): Malloy.AtomicType {
+    return {
+      kind: 'number_type',
+      subtype: Number.isInteger(this.children.number_value)
+        ? 'integer'
+        : 'decimal',
+    };
+  }
 }
 
 export class ASTBooleanLiteralValue extends ASTObjectNode<
@@ -1246,6 +1351,12 @@ export class ASTBooleanLiteralValue extends ASTObjectNode<
       kind: node.kind,
       boolean_value: node.boolean_value,
     });
+  }
+
+  get fieldType(): Malloy.AtomicType {
+    return {
+      kind: 'boolean_type',
+    };
   }
 }
 
@@ -1266,6 +1377,13 @@ export class ASTDateLiteralValue extends ASTObjectNode<
       granularity: node.granularity,
     });
   }
+
+  get fieldType(): Malloy.AtomicType {
+    return {
+      kind: 'date_type',
+      timeframe: this.children.granularity,
+    };
+  }
 }
 
 export class ASTTimestampLiteralValue extends ASTObjectNode<
@@ -1284,6 +1402,34 @@ export class ASTTimestampLiteralValue extends ASTObjectNode<
       timestamp_value: node.timestamp_value,
       granularity: node.granularity,
     });
+  }
+
+  get fieldType(): Malloy.AtomicType {
+    return {
+      kind: 'timestamp_type',
+      timeframe: this.children.granularity,
+    };
+  }
+}
+
+export class ASTFilterExpressionLiteralValue extends ASTObjectNode<
+  Malloy.LiteralValueWithFilterExpressionLiteral,
+  {
+    kind: 'filter_expression_literal';
+    filter_expression_value: string;
+  }
+> {
+  readonly kind: Malloy.LiteralValueType = 'filter_expression_literal';
+
+  constructor(public node: Malloy.LiteralValueWithFilterExpressionLiteral) {
+    super(node, {
+      kind: node.kind,
+      filter_expression_value: node.filter_expression_value,
+    });
+  }
+
+  get fieldType(): undefined {
+    return undefined;
   }
 }
 
@@ -1398,11 +1544,11 @@ export class ASTArrowQueryDefinition
     return this.view.getOrAddDefaultSegment();
   }
 
-  getSourceInfo() {
+  getSourceInfo(): Malloy.SourceInfo {
     return this.source.getSourceInfo();
   }
 
-  getOutputSchema() {
+  getOutputSchema(): Malloy.Schema {
     return this.view.getRefinementSchema();
   }
 
@@ -1475,7 +1621,7 @@ export class ASTRefinementQueryDefinition
   }
 
   isRunnable(): boolean {
-    return this.refinement.isRunnable();
+    return true;
   }
 
   /**
@@ -1489,7 +1635,7 @@ export class ASTRefinementQueryDefinition
     return this.refinement.getOrAddDefaultSegment();
   }
 
-  getOutputSchema() {
+  getOutputSchema(): Malloy.Schema {
     const base = this.base.getOutputSchema();
     const refinement = this.refinement.getRefinementSchema();
     return ASTQuery.schemaMerge(base, refinement);
@@ -1514,7 +1660,7 @@ export class ASTRefinementQueryDefinition
     this.query.getOrAddAnnotations().setTagProperty(['field_order'], names);
   }
 
-  getSourceInfo() {
+  getSourceInfo(): Malloy.SourceInfo {
     return this.base.getSourceInfo();
   }
 }
@@ -1596,11 +1742,14 @@ export class ASTReferenceQueryDefinition
     this.query.getOrAddAnnotations().setTagProperty(['field_order'], names);
   }
 
-  public getOrAddParameters() {
+  public getOrAddParameters(): ASTParameterValueList {
     return ASTReference.getOrAddParameters(this);
   }
 
-  public setParameter(name: string, value: RawLiteralValue) {
+  public setParameter(
+    name: string,
+    value: RawLiteralValue | Malloy.LiteralValue
+  ) {
     return ASTReference.setParameter(this, name, value);
   }
 
@@ -1608,11 +1757,11 @@ export class ASTReferenceQueryDefinition
     return ASTReference.tryGetParameter(this, name);
   }
 
-  public getOutputSchema() {
+  public getOutputSchema(): Malloy.Schema {
     return this.getSourceInfo().schema;
   }
 
-  getSourceInfo() {
+  getSourceInfo(): Malloy.SourceInfo {
     const model = this.query.model;
     const query = model.entries.find(e => e.name === this.name);
     if (query === undefined) {
@@ -1712,11 +1861,14 @@ export class ASTReferenceQueryArrowSource
     return;
   }
 
-  public getOrAddParameters() {
+  public getOrAddParameters(): ASTParameterValueList {
     return ASTReference.getOrAddParameters(this);
   }
 
-  public setParameter(name: string, value: RawLiteralValue) {
+  public setParameter(
+    name: string,
+    value: RawLiteralValue | Malloy.LiteralValue
+  ) {
     return ASTReference.setParameter(this, name, value);
   }
 
@@ -1761,6 +1913,7 @@ export interface IASTViewDefinition extends IASTQueryOrViewDefinition {
   getRefinementSchema(): Malloy.Schema;
   addEmptyRefinement(): ASTSegmentViewDefinition;
   addViewRefinement(name: string, path?: string[]): ASTReferenceViewDefinition;
+  convertToNest(name: string);
   isValidViewRefinement(
     name: string,
     path?: string[]
@@ -1915,6 +2068,22 @@ export class ASTReferenceViewDefinition
     return newView.refinement.as.ReferenceViewDefinition();
   }
 
+  convertToNest(name: string) {
+    const nestedView = ASTViewDefinition.from({
+      kind: 'segment',
+      operations: [
+        {
+          kind: 'nest',
+          name,
+          view: {
+            definition: this.build(),
+          },
+        },
+      ],
+    });
+    swapViewInParent(this, nestedView);
+  }
+
   isValidViewRefinement(
     name: string,
     path?: string[]
@@ -1971,11 +2140,14 @@ export class ASTReferenceViewDefinition
     return view.annotations ?? [];
   }
 
-  public getOrAddParameters() {
+  public getOrAddParameters(): ASTParameterValueList {
     return ASTReference.getOrAddParameters(this);
   }
 
-  public setParameter(name: string, value: RawLiteralValue) {
+  public setParameter(
+    name: string,
+    value: RawLiteralValue | Malloy.LiteralValue
+  ) {
     return ASTReference.setParameter(this, name, value);
   }
 
@@ -2036,6 +2208,22 @@ export class ASTArrowViewDefinition
 
   addViewRefinement(name: string, path?: string[]): ASTReferenceViewDefinition {
     return this.view.addViewRefinement(name, path);
+  }
+
+  convertToNest(name: string) {
+    const nestedView = ASTViewDefinition.from({
+      kind: 'segment',
+      operations: [
+        {
+          kind: 'nest',
+          name,
+          view: {
+            definition: this.build(),
+          },
+        },
+      ],
+    });
+    swapViewInParent(this, nestedView);
   }
 
   getInputSchema(): Malloy.Schema {
@@ -2111,7 +2299,8 @@ export class ASTRefinementViewDefinition
   }
 
   isRunnable(): boolean {
-    return this.base.isRunnable() && this.refinement.isRunnable();
+    const schema = this.getOutputSchema();
+    return schema.fields.length > 0;
   }
 
   get refinement() {
@@ -2131,6 +2320,22 @@ export class ASTRefinementViewDefinition
   set base(base: ASTViewDefinition) {
     this.edit();
     this.children.base = base;
+  }
+
+  convertToNest(name: string) {
+    const nestedView = ASTViewDefinition.from({
+      kind: 'segment',
+      operations: [
+        {
+          kind: 'nest',
+          name,
+          view: {
+            definition: this.build(),
+          },
+        },
+      ],
+    });
+    swapViewInParent(this, nestedView);
   }
 
   getOrAddDefaultSegment(): ASTSegmentViewDefinition {
@@ -2248,20 +2453,41 @@ export class ASTSegmentViewDefinition
   }
 
   isRunnable(): boolean {
+    let hasValidNest = false;
     for (const operation of this.operations.iter()) {
       if (
         operation instanceof ASTAggregateViewOperation ||
-        operation instanceof ASTGroupByViewOperation ||
-        operation instanceof ASTNestViewOperation
+        operation instanceof ASTGroupByViewOperation
       ) {
         return true;
+      } else if (operation instanceof ASTNestViewOperation) {
+        if (!operation.view.definition.isRunnable()) {
+          return false;
+        }
+        hasValidNest = true;
       }
     }
-    return false;
+    return hasValidNest;
   }
 
   get operations() {
     return this.children.operations;
+  }
+
+  convertToNest(name: string) {
+    const nestedView = ASTViewDefinition.from({
+      kind: 'segment',
+      operations: [
+        {
+          kind: 'nest',
+          name,
+          view: {
+            definition: this.build(),
+          },
+        },
+      ],
+    });
+    swapViewInParent(this, nestedView);
   }
 
   /**
@@ -2464,11 +2690,15 @@ export class ASTSegmentViewDefinition
   }
 
   private DEFAULT_INSERTION_ORDER: Malloy.ViewOperationType[] = [
-    'where',
     'group_by',
     'aggregate',
+    'drill',
+    'where',
+    'having',
     'nest',
     'order_by',
+    'calculate',
+    'limit',
   ];
 
   private findInsertionPoint(kind: Malloy.ViewOperationType): number {
@@ -2490,7 +2720,7 @@ export class ASTSegmentViewDefinition
     );
     for (const laterType of laterOperations) {
       const firstOfType = this.firstIndexOfOperationType(laterType);
-      return firstOfType;
+      if (firstOfType > -1) return firstOfType;
     }
     return this.operations.length;
   }
@@ -2501,6 +2731,7 @@ export class ASTSegmentViewDefinition
     | ASTGroupByViewOperation
     | ASTAggregateViewOperation
     | ASTNestViewOperation
+    | ASTCalculateViewOperation
     | undefined {
     const field = this.tryGetFieldNamed(name);
     if (field === undefined) throw new Error('No such field');
@@ -2521,7 +2752,8 @@ export class ASTSegmentViewDefinition
   ):
     | ASTGroupByViewOperation
     | ASTAggregateViewOperation
-    | ASTNestViewOperation {
+    | ASTNestViewOperation
+    | ASTCalculateViewOperation {
     const field = this.tryGetField(name, path);
     if (field === undefined) {
       throw new Error('No such field');
@@ -2538,6 +2770,7 @@ export class ASTSegmentViewDefinition
     | ASTGroupByViewOperation
     | ASTAggregateViewOperation
     | ASTNestViewOperation
+    | ASTCalculateViewOperation
     | undefined {
     for (const operation of this.operations.iter()) {
       if (
@@ -2545,11 +2778,24 @@ export class ASTSegmentViewDefinition
         operation instanceof ASTAggregateViewOperation
       ) {
         const reference = operation.field.getReference();
-        if (reference.name === name && pathsMatch(reference.path, path)) {
+        if (
+          reference &&
+          reference.name === name &&
+          pathsMatch(reference.path, path)
+        ) {
           return operation;
         }
       } else if (operation instanceof ASTNestViewOperation) {
         if (operation.view instanceof ASTReferenceViewDefinition) {
+          return operation;
+        }
+      } else if (operation instanceof ASTCalculateViewOperation) {
+        const reference = operation.expression.field.getReference();
+        if (
+          reference &&
+          reference.name === name &&
+          pathsMatch(reference.path, path)
+        ) {
           return operation;
         }
       }
@@ -2563,12 +2809,14 @@ export class ASTSegmentViewDefinition
     | ASTGroupByViewOperation
     | ASTAggregateViewOperation
     | ASTNestViewOperation
+    | ASTCalculateViewOperation
     | undefined {
     for (const operation of this.operations.iter()) {
       if (
         operation instanceof ASTGroupByViewOperation ||
         operation instanceof ASTAggregateViewOperation ||
-        operation instanceof ASTNestViewOperation
+        operation instanceof ASTNestViewOperation ||
+        operation instanceof ASTCalculateViewOperation
       ) {
         if (operation.name === name) {
           return operation;
@@ -2655,6 +2903,15 @@ export class ASTSegmentViewDefinition
     return item;
   }
 
+  public addDrill(drill: Malloy.DrillOperation) {
+    const item = new ASTDrillViewOperation({
+      kind: 'drill',
+      ...drill,
+    });
+    this.addOperation(item);
+    return item;
+  }
+
   public addWhere(name: string, filter: ParsedFilter): ASTWhereViewOperation;
   public addWhere(name: string, filterString: string): ASTWhereViewOperation;
   public addWhere(
@@ -2685,8 +2942,77 @@ export class ASTSegmentViewDefinition
       kind: 'where',
       filter: {
         kind: 'filter_string',
-        field_reference: {name},
+        expression: {
+          kind: 'field_reference',
+          name,
+          path,
+        },
         filter: filterString,
+      },
+    });
+    this.addOperation(item);
+    return item;
+  }
+
+  public addHaving(name: string, filter: ParsedFilter): ASTHavingViewOperation;
+  public addHaving(name: string, filterString: string): ASTHavingViewOperation;
+  public addHaving(
+    name: string,
+    path: string[],
+    filter: ParsedFilter
+  ): ASTHavingViewOperation;
+  public addHaving(
+    name: string,
+    path: string[],
+    filterString: string
+  ): ASTHavingViewOperation;
+  public addHaving(
+    name: string,
+    arg2: string[] | string | ParsedFilter,
+    arg3?: string | ParsedFilter
+  ): ASTHavingViewOperation {
+    const path = Array.isArray(arg2) ? arg2 : [];
+    const filter = arg3 === undefined ? (arg2 as string | ParsedFilter) : arg3;
+    const filterString =
+      typeof filter === 'string' ? filter : serializeFilter(filter);
+    const schema = this.getInputSchema();
+    // Validate name
+    const field = ASTQuery.schemaGet(schema, name, path);
+    // Validate filter
+    validateFilter(field, filter);
+    const item = new ASTHavingViewOperation({
+      kind: 'having',
+      filter: {
+        kind: 'filter_string',
+        expression: {
+          kind: 'field_reference',
+          name,
+          path,
+        },
+        filter: filterString,
+      },
+    });
+    this.addOperation(item);
+    return item;
+  }
+
+  addCalculateMovingAverage(
+    outputName: string,
+    inputName: string,
+    inputPath: string[],
+    rowsPreceding: number,
+    rowsFollowing: number
+  ): ASTCalculateViewOperation {
+    const item = new ASTCalculateViewOperation({
+      kind: 'calculate',
+      name: outputName,
+      field: {
+        expression: {
+          kind: 'moving_average',
+          field_reference: {name: inputName, path: inputPath},
+          rows_preceding: rowsPreceding,
+          rows_following: rowsFollowing,
+        },
       },
     });
     this.addOperation(item);
@@ -2697,7 +3023,7 @@ export class ASTSegmentViewDefinition
     name: string,
     path: string[],
     timeframe: Malloy.TimestampTimeframe,
-    type: 'date_type' | 'timestamp_type'
+    type: 'date_type' | 'timestamp_type' | 'timestamptz_type'
   ): ASTGroupByViewOperation {
     const schema = this.getInputSchema();
     const fieldInfo = ASTNode.schemaGet(schema, name, path);
@@ -2762,6 +3088,26 @@ export class ASTSegmentViewDefinition
       arg3 === undefined ? (arg2 as Malloy.TimestampTimeframe) : arg3;
     const path = arg3 === undefined ? [] : (arg2 as string[]);
     return this.addTimeGroupBy(name, path, timeframe, 'timestamp_type');
+  }
+
+  public addTimestamptzGroupBy(
+    name: string,
+    path: string[],
+    timeframe: Malloy.TimestampTimeframe
+  ): ASTGroupByViewOperation;
+  public addTimestamptzGroupBy(
+    name: string,
+    timeframe: Malloy.TimestampTimeframe
+  ): ASTGroupByViewOperation;
+  public addTimestamptzGroupBy(
+    name: string,
+    arg2: string[] | Malloy.TimestampTimeframe,
+    arg3?: Malloy.TimestampTimeframe
+  ): ASTGroupByViewOperation {
+    const timeframe =
+      arg3 === undefined ? (arg2 as Malloy.TimestampTimeframe) : arg3;
+    const path = arg3 === undefined ? [] : (arg2 as string[]);
+    return this.addTimeGroupBy(name, path, timeframe, 'timestamptz_type');
   }
 
   /**
@@ -2869,12 +3215,16 @@ export class ASTSegmentViewDefinition
       | ASTAggregateViewOperation
       | ASTNestViewOperation
       | ASTWhereViewOperation
+      | ASTHavingViewOperation
       | ASTOrderByViewOperation
+      | ASTDrillViewOperation
+      | ASTCalculateViewOperation
   ) {
     if (
       item instanceof ASTGroupByViewOperation ||
       item instanceof ASTAggregateViewOperation ||
-      item instanceof ASTNestViewOperation
+      item instanceof ASTNestViewOperation ||
+      item instanceof ASTCalculateViewOperation
     ) {
       if (this.hasFieldNamed(item.name)) {
         throw new Error(`Query already has a field named ${item.name}`);
@@ -2894,7 +3244,8 @@ export class ASTSegmentViewDefinition
       if (
         operation instanceof ASTGroupByViewOperation ||
         operation instanceof ASTAggregateViewOperation ||
-        operation instanceof ASTNestViewOperation
+        operation instanceof ASTNestViewOperation ||
+        operation instanceof ASTCalculateViewOperation
       ) {
         // TODO convert measures into dimensions for output
         fields.push(operation.getFieldInfo());
@@ -3027,7 +3378,10 @@ export type ASTViewOperation =
   | ASTOrderByViewOperation
   | ASTNestViewOperation
   | ASTLimitViewOperation
-  | ASTWhereViewOperation;
+  | ASTWhereViewOperation
+  | ASTDrillViewOperation
+  | ASTHavingViewOperation
+  | ASTCalculateViewOperation;
 export const ASTViewOperation = {
   from(value: Malloy.ViewOperation): ASTViewOperation {
     switch (value.kind) {
@@ -3043,6 +3397,12 @@ export const ASTViewOperation = {
         return new ASTLimitViewOperation(value);
       case 'where':
         return new ASTWhereViewOperation(value);
+      case 'drill':
+        return new ASTDrillViewOperation(value);
+      case 'having':
+        return new ASTHavingViewOperation(value);
+      case 'calculate':
+        return new ASTCalculateViewOperation(value);
     }
   },
   isLimit(x: ASTViewOperation): x is ASTLimitViewOperation {
@@ -3140,7 +3500,11 @@ export class ASTGroupByViewOperation
   }
 
   get name() {
-    return this.children.name ?? this.field.name;
+    const name = this.children.name ?? this.field.name;
+    if (name === undefined) {
+      throw new Error('Group by does not have a name');
+    }
+    return name;
   }
 
   set name(name: string) {
@@ -3317,7 +3681,11 @@ export class ASTAggregateViewOperation
   }
 
   get name() {
-    return this.children.name ?? this.field.name;
+    const name = this.children.name ?? this.field.name;
+    if (name === undefined) {
+      throw new Error('Aggregate does not have a name');
+    }
+    return name;
   }
 
   set name(name: string) {
@@ -3363,6 +3731,46 @@ export class ASTAggregateViewOperation
    */
   rename(name: string) {
     this.list.segment.renameField(this, name);
+  }
+
+  /**
+   * Removes this aggregate item from the query and replaces it with a smoothed
+   * calculation of the same field.
+   */
+  convertToCalculateMovingAverage(
+    name: string,
+    rows_preceding: number,
+    rows_following = 0,
+    partition_fields: string[] = []
+  ): ASTCalculateViewOperation {
+    if (!(this.field.expression instanceof ASTReferenceExpression)) {
+      throw new Error(
+        'Cannot convert aggregate to smoothed metric unless it is a field reference'
+      );
+    }
+
+    this.list.remove(this);
+
+    const calculateItem = new ASTCalculateViewOperation({
+      kind: 'calculate',
+      name: name,
+      field: {
+        expression: {
+          kind: 'moving_average',
+          field_reference: {
+            name: this.field.expression.name,
+            path: this.field.expression.path,
+          },
+          rows_preceding,
+          rows_following,
+          partition_fields: partition_fields.map(fieldName => ({
+            name: fieldName,
+          })),
+        },
+      },
+    });
+    this.list.add(calculateItem);
+    return calculateItem;
   }
 
   /**
@@ -3444,15 +3852,19 @@ export class ASTAggregateViewOperation
     const field = ASTQuery.schemaGet(schema, name, path);
     // Validate filter
     validateFilter(field, filter);
-    const where: Malloy.Where = {
+    const where: Malloy.FilterOperation = {
       filter: {
         kind: 'filter_string',
-        field_reference: {name},
+        expression: {
+          kind: 'field_reference',
+          name,
+          path,
+        },
         filter: filterString,
       },
     };
     if (this.field.expression instanceof ASTFilteredFieldExpression) {
-      this.field.expression.where.add(new ASTWhere(where));
+      this.field.expression.where.add(new ASTFilterOperation(where));
       return this.field.expression;
     } else if (this.field.expression instanceof ASTReferenceExpression) {
       const existing = this.field.expression.build();
@@ -3525,7 +3937,11 @@ export class ASTField
   }
 
   get type() {
-    return this.expression.fieldType;
+    const type = this.expression.fieldType;
+    if (type === undefined) {
+      throw new Error('Field expression does not have a type');
+    }
+    return type;
   }
 
   get annotations() {
@@ -3539,6 +3955,9 @@ export class ASTField
 
   // Returns a Malloy reference that this field points to
   getReference() {
+    if (this.expression instanceof ASTLiteralValueExpression) {
+      return undefined;
+    }
     return this.expression.getReference();
   }
 
@@ -3547,6 +3966,7 @@ export class ASTField
     this.edit();
     const annotations = new ASTAnnotationList([]);
     this.children.annotations = annotations;
+    annotations.parent = this;
     return annotations;
   }
 
@@ -3590,7 +4010,9 @@ export class ASTField
 export type ASTExpression =
   | ASTReferenceExpression
   | ASTFilteredFieldExpression
-  | ASTTimeTruncationExpression;
+  | ASTTimeTruncationExpression
+  | ASTLiteralValueExpression
+  | ASTMovingAverageExpression;
 export const ASTExpression = {
   from(value: Malloy.Expression): ASTExpression {
     switch (value.kind) {
@@ -3600,6 +4022,10 @@ export const ASTExpression = {
         return new ASTFilteredFieldExpression(value);
       case 'time_truncation':
         return new ASTTimeTruncationExpression(value);
+      case 'literal_value':
+        return new ASTLiteralValueExpression(value);
+      case 'moving_average':
+        return new ASTMovingAverageExpression(value);
     }
   },
 };
@@ -3644,8 +4070,18 @@ export class ASTReferenceExpression
   /**
    * @internal
    */
-  get field() {
-    return this.parent.as.Field();
+  get segment() {
+    const parent = this.parent;
+    if (parent instanceof ASTField) {
+      return parent.segment;
+    } else if (
+      parent instanceof ASTFilterWithFilterString ||
+      parent instanceof ASTFilterWithLiteralEquality
+    ) {
+      return parent.segment;
+    } else {
+      throw new Error('Invalid expression parent');
+    }
   }
 
   get path() {
@@ -3657,8 +4093,13 @@ export class ASTReferenceExpression
   }
 
   getFieldInfo(): Malloy.FieldInfoWithDimension | Malloy.FieldInfoWithMeasure {
-    const schema = this.field.segment.getInputSchema();
-    const def = ASTNode.schemaGet(schema, this.name, this.path);
+    const schema = this.segment.getInputSchema();
+    const isDrill =
+      this.parent instanceof ASTFilterWithLiteralEquality &&
+      this.parent.parent instanceof ASTDrillViewOperation;
+    const def = isDrill
+      ? ASTNode.schemaGetDrillField(schema, this.name, this.path)
+      : ASTNode.schemaGet(schema, this.name, this.path);
     if (def.kind !== 'dimension' && def.kind !== 'measure') {
       throw new Error('Invalid field for ASTReferenceExpression');
     }
@@ -3674,11 +4115,14 @@ export class ASTReferenceExpression
     return field.annotations ?? [];
   }
 
-  public getOrAddParameters() {
+  public getOrAddParameters(): ASTParameterValueList {
     return ASTReference.getOrAddParameters(this);
   }
 
-  public setParameter(name: string, value: RawLiteralValue) {
+  public setParameter(
+    name: string,
+    value: RawLiteralValue | Malloy.LiteralValue
+  ) {
     return ASTReference.setParameter(this, name, value);
   }
 
@@ -3717,6 +4161,11 @@ export class ASTTimeTruncationExpression extends ASTObjectNode<
     return this.children.truncation;
   }
 
+  set truncation(truncation: Malloy.TimestampTimeframe) {
+    this.edit();
+    this.children.truncation = truncation;
+  }
+
   get name() {
     return this.fieldReference.name;
   }
@@ -3744,7 +4193,10 @@ export class ASTTimeTruncationExpression extends ASTObjectNode<
         ...def.type,
         timeframe: timestampTimeframeToDateTimeframe(this.truncation),
       };
-    } else if (def.type.kind === 'timestamp_type') {
+    } else if (
+      def.type.kind === 'timestamp_type' ||
+      def.type.kind === 'timestamptz_type'
+    ) {
       return {...def.type, timeframe: this.truncation};
     }
     throw new Error('This type of field cannot have a time truncation');
@@ -3756,8 +4208,130 @@ export class ASTTimeTruncationExpression extends ASTObjectNode<
   }
 }
 
-export class ASTWhere extends ASTObjectNode<Malloy.Where, {filter: ASTFilter}> {
-  constructor(node: Malloy.Where) {
+export class ASTLiteralValueExpression extends ASTObjectNode<
+  Malloy.ExpressionWithLiteralValue,
+  {
+    kind: 'literal_value';
+    literal_value: ASTLiteralValue;
+  }
+> {
+  readonly kind: Malloy.ExpressionType = 'time_truncation';
+
+  constructor(public node: Malloy.ExpressionWithLiteralValue) {
+    super(node, {
+      kind: node.kind,
+      literal_value: ASTLiteralValue.from(node.literal_value),
+    });
+  }
+
+  get name() {
+    return undefined;
+  }
+
+  get literalValue() {
+    return this.children.literal_value;
+  }
+
+  get fieldType() {
+    return this.literalValue.fieldType;
+  }
+
+  getInheritedAnnotations(): Malloy.Annotation[] {
+    return [];
+  }
+
+  getFieldInfo() {
+    return undefined;
+  }
+}
+
+export class ASTFieldReferenceList extends ASTListNode<
+  Malloy.Reference,
+  ASTFieldReference
+> {
+  constructor(fields: Malloy.Reference[]) {
+    super(
+      fields,
+      fields.map(p => new ASTFieldReference(p))
+    );
+  }
+}
+
+export class ASTMovingAverageExpression extends ASTObjectNode<
+  Malloy.ExpressionWithMovingAverage,
+  {
+    kind: 'moving_average';
+    field_reference: ASTFieldReference;
+    rows_preceding?: number;
+    rows_following?: number;
+    partition_fields: ASTFieldReferenceList;
+  }
+> {
+  readonly kind: Malloy.ExpressionType = 'moving_average';
+
+  constructor(public node: Malloy.ExpressionWithMovingAverage) {
+    super(node, {
+      kind: node.kind,
+      field_reference: new ASTFieldReference(node.field_reference),
+      rows_preceding: node.rows_preceding,
+      rows_following: node.rows_following,
+      partition_fields: new ASTFieldReferenceList(node.partition_fields || []),
+    });
+  }
+  getReference() {
+    return this.fieldReference.build();
+  }
+  get fieldReference() {
+    return this.children.field_reference;
+  }
+  get rowsPreceding() {
+    return this.children.rows_preceding;
+  }
+  set rowsPreceding(rows: number | undefined) {
+    this.edit();
+    this.children.rows_preceding = rows;
+  }
+  get rowsFollowing() {
+    return this.children.rows_following;
+  }
+  set rowsFollowing(rows: number | undefined) {
+    this.edit();
+    this.children.rows_following = rows;
+  }
+  get name() {
+    return this.fieldReference.name;
+  }
+  get field() {
+    return this.parent.as.Field();
+  }
+  get partitionFields() {
+    return this.children.partition_fields;
+  }
+  setPartitionFields(references: Malloy.Reference[]) {
+    this.children.partition_fields = new ASTFieldReferenceList(references);
+  }
+  getFieldInfo() {
+    const schema = this.field.segment.getInputSchema();
+    const def = ASTNode.schemaGet(schema, this.name, this.fieldReference.path);
+    if (def.kind !== 'dimension' && def.kind !== 'measure') {
+      throw new Error('Invalid field for ASTReferenceExpression');
+    }
+    return def;
+  }
+  get fieldType() {
+    return this.getFieldInfo().type;
+  }
+  getInheritedAnnotations(): Malloy.Annotation[] {
+    const field = this.getFieldInfo();
+    return field.annotations ?? [];
+  }
+}
+
+export class ASTFilterOperation extends ASTObjectNode<
+  Malloy.FilterOperation,
+  {filter: ASTFilter}
+> {
+  constructor(node: Malloy.FilterOperation) {
     super(node, {
       filter: ASTFilter.from(node.filter),
     });
@@ -3768,7 +4342,7 @@ export class ASTWhere extends ASTObjectNode<Malloy.Where, {filter: ASTFilter}> {
   }
 
   get list() {
-    return this.parent.as.WhereList();
+    return this.parent.as.FilterOperationList();
   }
 
   delete() {
@@ -3776,11 +4350,14 @@ export class ASTWhere extends ASTObjectNode<Malloy.Where, {filter: ASTFilter}> {
   }
 }
 
-export class ASTWhereList extends ASTListNode<Malloy.Where, ASTWhere> {
-  constructor(wheres: Malloy.Where[]) {
+export class ASTFilterOperationList extends ASTListNode<
+  Malloy.FilterOperation,
+  ASTFilterOperation
+> {
+  constructor(wheres: Malloy.FilterOperation[]) {
     super(
       wheres,
-      wheres.map(p => new ASTWhere(p))
+      wheres.map(p => new ASTFilterOperation(p))
     );
   }
 
@@ -3794,7 +4371,7 @@ export class ASTFilteredFieldExpression extends ASTObjectNode<
   {
     kind: 'filtered_field';
     field_reference: ASTFieldReference;
-    where: ASTWhereList;
+    where: ASTFilterOperationList;
   }
 > {
   readonly kind: Malloy.ExpressionType = 'filtered_field';
@@ -3803,7 +4380,7 @@ export class ASTFilteredFieldExpression extends ASTObjectNode<
     super(node, {
       kind: node.kind,
       field_reference: new ASTFieldReference(node.field_reference),
-      where: new ASTWhereList(node.where),
+      where: new ASTFilterOperationList(node.where),
     });
   }
 
@@ -4032,7 +4609,7 @@ export class ASTWhereViewOperation extends ASTObjectNode<
     filter: ASTFilter;
   }
 > {
-  readonly kind: Malloy.ViewOperationType = 'nest';
+  readonly kind: Malloy.ViewOperationType = 'where';
   constructor(public node: Malloy.ViewOperationWithWhere) {
     super(node, {
       kind: 'where',
@@ -4056,10 +4633,149 @@ export class ASTWhereViewOperation extends ASTObjectNode<
   }
 }
 
-export type ASTFilter = ASTFilterWithFilterString;
+export class ASTDrillViewOperation extends ASTObjectNode<
+  Malloy.ViewOperationWithDrill,
+  {
+    kind: 'drill';
+    filter: ASTFilter;
+  }
+> {
+  readonly kind: Malloy.ViewOperationType = 'drill';
+  constructor(public node: Malloy.ViewOperationWithDrill) {
+    super(node, {
+      kind: 'drill',
+      filter: ASTFilter.from(node.filter),
+    });
+  }
+
+  get filter() {
+    return this.children.filter;
+  }
+
+  /**
+   * @internal
+   */
+  get list() {
+    return this.parent.as.ViewOperationList();
+  }
+
+  delete() {
+    this.list.remove(this);
+  }
+}
+
+export class ASTHavingViewOperation extends ASTObjectNode<
+  Malloy.ViewOperationWithHaving,
+  {
+    kind: 'having';
+    filter: ASTFilter;
+  }
+> {
+  readonly kind: Malloy.ViewOperationType = 'having';
+  constructor(public node: Malloy.ViewOperationWithHaving) {
+    super(node, {
+      kind: 'having',
+      filter: ASTFilter.from(node.filter),
+    });
+  }
+
+  get filter() {
+    return this.children.filter;
+  }
+
+  /**
+   * @internal
+   */
+  get list() {
+    return this.parent.as.ViewOperationList();
+  }
+
+  delete() {
+    this.list.remove(this);
+  }
+}
+
+export class ASTCalculateViewOperation extends ASTObjectNode<
+  Malloy.ViewOperationWithCalculate,
+  {
+    kind: 'calculate';
+    field: ASTField;
+    name: string;
+  }
+> {
+  readonly kind: Malloy.ViewOperationType = 'calculate';
+  constructor(public node: Malloy.ViewOperationWithCalculate) {
+    super(node, {
+      kind: 'calculate',
+      field: new ASTField(node.field),
+      name: node.name,
+    });
+  }
+
+  get expression() {
+    return this.children.field.expression as ASTMovingAverageExpression;
+  }
+  set expression(expression: ASTMovingAverageExpression) {
+    this.edit();
+    this.children.field.expression = expression;
+    expression.parent = this;
+  }
+  get name() {
+    return this.node.name;
+  }
+  set name(name: string) {
+    if (this.name === name) return;
+    this.edit();
+    this.node.name = name;
+  }
+
+  getFieldInfo(): Malloy.FieldInfo {
+    return {
+      annotations: [
+        {
+          value: Tag.withPrefix('#(malloy) ').set(['calculation']).toString(),
+        },
+      ],
+      kind: 'calculate',
+      name: this.name,
+      type: this.expression.fieldType,
+    };
+  }
+
+  /**
+   * @internal
+   */
+  get list() {
+    return this.parent.as.ViewOperationList();
+  }
+  delete() {
+    this.list.remove(this);
+  }
+}
+
+export type ASTFilter =
+  | ASTFilterWithFilterString
+  | ASTFilterWithLiteralEquality;
 export const ASTFilter = {
   from(filter: Malloy.Filter) {
-    return new ASTFilterWithFilterString(filter);
+    switch (filter.kind) {
+      case 'filter_string':
+        return new ASTFilterWithFilterString(filter);
+      case 'literal_equality':
+        return new ASTFilterWithLiteralEquality(filter);
+    }
+  },
+  getSegment(filter: ASTFilter) {
+    const grand = filter.parent as
+      | ASTFilterOperation
+      | ASTWhereViewOperation
+      | ASTDrillViewOperation
+      | ASTHavingViewOperation;
+    if (grand instanceof ASTFilterOperation) {
+      return grand.list.expression.field.segment;
+    } else {
+      return grand.list.segment;
+    }
   },
 };
 
@@ -4067,7 +4783,7 @@ export class ASTFilterWithFilterString extends ASTObjectNode<
   Malloy.FilterWithFilterString,
   {
     kind: 'filter_string';
-    field_reference: ASTFieldReference;
+    expression: ASTExpression;
     filter: string;
   }
 > {
@@ -4075,13 +4791,13 @@ export class ASTFilterWithFilterString extends ASTObjectNode<
   constructor(public node: Malloy.FilterWithFilterString) {
     super(node, {
       kind: 'filter_string',
-      field_reference: new ASTFieldReference(node.field_reference),
+      expression: ASTExpression.from(node.expression),
       filter: node.filter,
     });
   }
 
-  get fieldReference() {
-    return this.children.field_reference;
+  get expression() {
+    return this.children.expression;
   }
 
   get filterString() {
@@ -4099,15 +4815,22 @@ export class ASTFilterWithFilterString extends ASTObjectNode<
     this.filterString = filterString;
   }
 
+  get segment() {
+    return ASTFilter.getSegment(this);
+  }
+
   getFieldInfo() {
-    const field = this.fieldReference.getFieldInfo();
-    if (field.kind !== 'dimension' && field.kind !== 'measure') {
+    const field = this.expression.getFieldInfo();
+    if (
+      field === undefined ||
+      (field.kind !== 'dimension' && field.kind !== 'measure')
+    ) {
       throw new Error('Invalid field type for filter with filter string');
     }
     return field;
   }
 
-  getFilterType(): FilterType | 'other' {
+  getFilterType(): Filter.FilterableType | 'other' {
     const fieldInfo = this.getFieldInfo();
     return getFilterType(fieldInfo);
   }
@@ -4125,6 +4848,36 @@ export class ASTFilterWithFilterString extends ASTObjectNode<
   getFilter(): ParsedFilter {
     const kind = this.getFilterType();
     return parseFilter(this.filterString, kind);
+  }
+}
+
+export class ASTFilterWithLiteralEquality extends ASTObjectNode<
+  Malloy.FilterWithLiteralEquality,
+  {
+    kind: 'literal_equality';
+    expression: ASTExpression;
+    value: ASTLiteralValue;
+  }
+> {
+  readonly kind: Malloy.FilterType = 'literal_equality';
+  constructor(public node: Malloy.FilterWithLiteralEquality) {
+    super(node, {
+      kind: 'literal_equality',
+      expression: ASTExpression.from(node.expression),
+      value: ASTLiteralValue.from(node.value),
+    });
+  }
+
+  get expression() {
+    return this.children.expression;
+  }
+
+  get value() {
+    return this.children.value;
+  }
+
+  get segment() {
+    return ASTFilter.getSegment(this);
   }
 }
 
@@ -4170,11 +4923,11 @@ export class ASTView
     return this.parent.as.NestViewOperation();
   }
 
-  getInputSchema() {
+  getInputSchema(): Malloy.Schema {
     return this.nest.list.segment.getInputSchema();
   }
 
-  getOutputSchema() {
+  getOutputSchema(): Malloy.Schema {
     return this.definition.getRefinementSchema();
   }
 
@@ -4210,6 +4963,7 @@ export class ASTView
     this.edit();
     const annotations = new ASTAnnotationList([]);
     this.children.annotations = annotations;
+    annotations.parent = this;
     return annotations;
   }
 
@@ -4296,6 +5050,8 @@ function fieldTypeToAction(type: Malloy.FieldInfoType): string {
       return 'nest';
     case 'join':
       return 'join';
+    case 'calculate':
+      return 'calculate';
   }
 }
 
@@ -4389,8 +5145,6 @@ export class ASTAnnotation extends ASTObjectNode<
     value: string;
   }
 > {
-  readonly kind: Malloy.ViewOperationType = 'limit';
-
   get value() {
     return this.children.value;
   }
@@ -4444,7 +5198,7 @@ export class ASTAnnotation extends ASTObjectNode<
   }
 
   setTagProperty(path: Path, value: TagSetValue) {
-    this.value = this.getTag().set(path, value).toString();
+    this.value = this.getIntrinsicTag().set(path, value).toString();
   }
 
   removeTagProperty(path: Path) {
@@ -4474,12 +5228,17 @@ function serializeFilter(filter: ParsedFilter) {
       return Filter.NumberFilterExpression.unparse(filter.parsed);
     case 'boolean':
       return Filter.BooleanFilterExpression.unparse(filter.parsed);
-    case 'temporal':
+    case 'timestamp':
+    case 'timestamptz':
+    case 'date':
       return Filter.TemporalFilterExpression.unparse(filter.parsed);
   }
 }
 
-function parseFilter(filterString: string, kind: FilterType | 'other') {
+function parseFilter(
+  filterString: string,
+  kind: Filter.FilterableType | 'other'
+) {
   function handleError(logs: Filter.FilterLog[]) {
     const errors = logs.filter(l => l.severity === 'error');
     if (errors.length === 0) return;
@@ -4501,7 +5260,9 @@ function parseFilter(filterString: string, kind: FilterType | 'other') {
       handleError(result.log);
       return {kind, parsed: result.parsed};
     }
-    case 'temporal': {
+    case 'timestamp':
+    case 'timestamptz':
+    case 'date': {
       const result = Filter.TemporalFilterExpression.parse(filterString);
       handleError(result.log);
       return {kind, parsed: result.parsed};
@@ -4545,7 +5306,7 @@ function digits(value: number, digits: number) {
 }
 
 function serializeDateAsLiteral(date: Date): string {
-  const year = digits(date.getUTCFullYear(), 2);
+  const year = digits(date.getUTCFullYear(), 4);
   const month = digits(date.getUTCMonth() + 1, 2);
   const day = digits(date.getUTCDate(), 2);
   const hour = digits(date.getUTCHours(), 2);
@@ -4565,7 +5326,7 @@ function pathsMatch(a: string[] | undefined, b: string[] | undefined): boolean {
 
 function getFilterType(
   fieldInfo: Malloy.FieldInfoWithDimension | Malloy.FieldInfoWithMeasure
-): FilterType | 'other' {
+): Filter.FilterableType | 'other' {
   switch (fieldInfo.type.kind) {
     case 'string_type':
       return 'string';
@@ -4574,8 +5335,11 @@ function getFilterType(
     case 'number_type':
       return 'number';
     case 'date_type':
+      return 'date';
     case 'timestamp_type':
-      return 'temporal';
+      return 'timestamp';
+    case 'timestamptz_type':
+      return 'timestamp';
     default:
       return 'other';
   }

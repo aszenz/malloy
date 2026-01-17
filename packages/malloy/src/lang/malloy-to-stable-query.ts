@@ -6,24 +6,35 @@
  */
 
 import {ParserRuleContext} from 'antlr4ts';
-import {ParseTree, TerminalNode} from 'antlr4ts/tree';
+import type {ParseTree, TerminalNode} from 'antlr4ts/tree';
 import {AbstractParseTreeVisitor} from 'antlr4ts/tree/AbstractParseTreeVisitor';
-import {MalloyParserVisitor} from './lib/Malloy/MalloyParserVisitor';
-import * as Malloy from '@malloydata/malloy-interfaces';
+import type {MalloyParserVisitor} from './lib/Malloy/MalloyParserVisitor';
+import type * as Malloy from '@malloydata/malloy-interfaces';
 import * as parse from './lib/Malloy/MalloyParser';
-import {
-  BaseMessageLogger,
+import type {
   LogMessageOptions,
   MessageCode,
   MessageLogger,
   MessageParameterType,
-  makeLogMessage,
 } from './parse-log';
-import {getId} from './parse-utils';
-import {DocumentLocation, isTimestampUnit} from '../model/malloy_types';
+import {BaseMessageLogger, makeLogMessage} from './parse-log';
+import {getId, getPlainString} from './parse-utils';
+import type {DocumentLocation} from '../model/malloy_types';
+import {isTimestampUnit, isTimeLiteral} from '../model/malloy_types';
 import {runMalloyParser} from './run-malloy-parser';
-import {mapLogs} from '../api/core';
-import {getSourceInfo, ParseInfo, rangeFromContext} from './utils';
+import type {ParseInfo} from './utils';
+import {getSourceInfo, rangeFromContext} from './utils';
+import {mapLogs} from '../api/util';
+import type {TimeLiteral} from './ast';
+import {
+  LiteralDay,
+  LiteralHour,
+  LiteralMonth,
+  LiteralQuarter,
+  LiteralTimestamp,
+  LiteralWeek,
+  LiteralYear,
+} from './ast';
 
 type HasAnnotations = ParserRuleContext & {ANNOTATION: () => TerminalNode[]};
 
@@ -175,13 +186,37 @@ export class MalloyToQuery
     return null;
   }
 
+  protected getSourceArguments(
+    cx: parse.SourceArgumentsContext
+  ): Malloy.ParameterValue[] | null {
+    const params: Malloy.ParameterValue[] = [];
+    for (const argCx of cx.sourceArgument()) {
+      const idCx = argCx.argumentId();
+      if (idCx === undefined) {
+        this.contextError(
+          argCx,
+          'unnamed-source-argument',
+          'Source argument must be named'
+        );
+        return null;
+      }
+      const name = getId(idCx);
+      const value = this.getLiteralIncludingNegativeNumber(argCx.fieldExpr());
+      if (value === null) return null;
+      params.push({name, value});
+    }
+    return params;
+  }
+
   protected getQueryReference(cx: parse.SQIDContext): Malloy.Reference | null {
-    if (cx.sourceArguments()) {
-      this.illegal(cx, 'Queries do not support parameters');
+    const argsCx = cx.sourceArguments();
+    const name = getId(cx);
+    if (argsCx) {
+      const parameters = this.getSourceArguments(argsCx);
+      if (parameters === null) return null;
+      return {name, parameters};
     } else {
-      return {
-        name: getId(cx),
-      };
+      return {name};
     }
     return null;
   }
@@ -472,8 +507,22 @@ export class MalloyToQuery
         kind: 'where',
         ...w,
       }));
+    } else if (cx.drillStatement()) {
+      const whcx = cx.drillStatement()!;
+      const drill = this.getDrill(whcx);
+      if (drill === null) return null;
+      return drill.map(w => ({
+        kind: 'drill',
+        ...w,
+      }));
     } else if (cx.havingStatement()) {
-      this.notAllowed(cx, 'Having statements');
+      const hvcx = cx.havingStatement()!;
+      const having = this.getHaving(hvcx);
+      if (having === null) return null;
+      return having.map(h => ({
+        kind: 'having',
+        ...h,
+      }));
     } else if (cx.nestStatement()) {
       const obcx = cx.nestStatement()!;
       return this.getNestStatement(obcx);
@@ -492,8 +541,8 @@ export class MalloyToQuery
     path?: string[];
   } {
     const names = pcx.fieldName().map(nameCx => getId(nameCx));
-    const name = names[0];
-    const path = names.slice(1);
+    const name = names[names.length - 1];
+    const path = names.slice(0, -1);
     return {name, path: path.length > 0 ? path : undefined};
   }
 
@@ -618,7 +667,7 @@ export class MalloyToQuery
         return null;
       }
       const props = cx.fieldProperties().fieldPropertyStatement();
-      const where: Malloy.Where[] = [];
+      const where: Malloy.FilterOperation[] = [];
       for (const prop of props) {
         const whereCx = prop.whereStatement();
         if (whereCx) {
@@ -636,14 +685,272 @@ export class MalloyToQuery
         },
         where,
       };
+    } else {
+      const literal = this.getLiteralIncludingNegativeNumber(cx);
+      if (literal === null) return null;
+      return {
+        kind: 'literal_value',
+        literal_value: literal,
+      };
     }
     return null;
   }
 
-  getWhere(_whereCx: parse.WhereStatementContext): Malloy.Where[] | null {
-    // const exprs = whereCx.filterClauseList().fieldExpr();
-    // TODO get filter expr...
+  stripQuote(s: string, q: string): string {
+    return s.slice(s.indexOf(q) + q.length, s.lastIndexOf(q));
+  }
+
+  getFilterString(cx: parse.FilterStringContext): string | null {
+    const trip = cx.tripFilterString();
+    const tick = cx.tickFilterString();
+    if (trip) {
+      const bq3 = trip.BQ3_FILTER();
+      const dq3 = trip.DQ3_FILTER();
+      const sq3 = trip.SQ3_FILTER();
+      if (bq3) {
+        return this.stripQuote(bq3.text, '```');
+      } else if (dq3) {
+        return this.stripQuote(dq3.text, '"""');
+      } else if (sq3) {
+        return this.stripQuote(sq3.text, "'''");
+      }
+    } else if (tick) {
+      const bq = tick.BQ_FILTER();
+      const dq = tick.DQ_FILTER();
+      const sq = tick.SQ_FILTER();
+      if (bq) {
+        return this.stripQuote(bq.text, '`');
+      } else if (dq) {
+        return this.stripQuote(dq.text, '"');
+      } else if (sq) {
+        return this.stripQuote(sq.text, "'");
+      }
+    }
     return null;
+  }
+
+  getFilterExpr(cx: parse.FieldExprContext): Malloy.FilterOperation | null {
+    if (cx instanceof parse.ExprCompareContext) {
+      if (cx.compareOp().MATCH()) {
+        const lhs = cx.fieldExpr()[0];
+        const rhs = cx.fieldExpr()[1];
+        if (
+          lhs instanceof parse.ExprFieldPathContext &&
+          rhs instanceof parse.ExprLiteralContext
+        ) {
+          const {path, name} = this.getFieldPath(lhs.fieldPath());
+          const literal = rhs.literal();
+          if (literal instanceof parse.FilterString_stubContext) {
+            const stringFilter = this.getFilterString(literal.filterString());
+            if (stringFilter === null) return null;
+            return {
+              filter: {
+                kind: 'filter_string',
+                expression: {
+                  kind: 'field_reference',
+                  name,
+                  path,
+                },
+                filter: stringFilter,
+              },
+            };
+          }
+        }
+      } else if (cx.compareOp().EQ()) {
+        const lhs = cx.fieldExpr()[0];
+        const rhs = cx.fieldExpr()[1];
+        if (lhs instanceof parse.ExprFieldPathContext) {
+          const {path, name} = this.getFieldPath(lhs.fieldPath());
+          const literal = this.getLiteralIncludingNegativeNumber(rhs);
+          if (literal === null) {
+            this.notAllowed(
+              cx,
+              'Filters other than comparisons with filter strings or equality with literals'
+            );
+            return null;
+          }
+          return {
+            filter: {
+              kind: 'literal_equality',
+              expression: {
+                kind: 'field_reference',
+                name,
+                path,
+              },
+              value: literal,
+            },
+          };
+        }
+      }
+    }
+    this.notAllowed(
+      cx,
+      'Filters other than comparisons with filter strings or equality with literals'
+    );
+    return null;
+  }
+
+  getTimeLiteral(
+    literalCx: parse.LiteralContext,
+    parse: (text: string) => TimeLiteral | undefined
+  ):
+    | Malloy.LiteralValueWithDateLiteral
+    | Malloy.LiteralValueWithTimestampLiteral
+    | null {
+    const def = parse(literalCx.text);
+    if (!def) {
+      this.contextError(
+        literalCx,
+        'failed-to-parse-time-literal',
+        'Time data parse error'
+      );
+      return null;
+    }
+    const value = def.getValue();
+    const granularity = value.timeframe;
+    const node = value.value;
+    if (!isTimeLiteral(node)) {
+      return null;
+    }
+
+    if (node.node === 'dateLiteral') {
+      if (
+        granularity === 'hour' ||
+        granularity === 'minute' ||
+        granularity === 'second'
+      )
+        return null;
+      return {
+        kind: 'date_literal',
+        date_value: node.literal,
+        granularity,
+      };
+    } else {
+      // timestampLiteral or timestamptzLiteral
+      return {
+        kind: 'timestamp_literal',
+        timestamp_value: node.literal,
+        granularity,
+        timezone: node.timezone,
+      };
+    }
+  }
+
+  getLiteralIncludingNegativeNumber(
+    cx: parse.FieldExprContext
+  ): Malloy.LiteralValue | null {
+    if (cx instanceof parse.ExprLiteralContext) {
+      return this.getLiteral(cx.literal());
+    } else if (cx instanceof parse.ExprMinusContext) {
+      const value = cx.fieldExpr();
+      if (value instanceof parse.ExprLiteralContext) {
+        const literal = this.getLiteral(value.literal());
+        if (literal === null) return null;
+        if (literal.kind !== 'number_literal') {
+          return null;
+        }
+        return {
+          kind: 'number_literal',
+          number_value: -literal.number_value,
+        };
+      }
+    }
+    return null;
+  }
+
+  getLiteral(literalCx: parse.LiteralContext): Malloy.LiteralValue | null {
+    if (literalCx instanceof parse.ExprTimeContext) {
+      const dateCx = literalCx.dateLiteral();
+      if (dateCx instanceof parse.LiteralTimestampContext) {
+        return this.getTimeLiteral(dateCx, LiteralTimestamp.parse);
+      } else if (dateCx instanceof parse.LiteralHourContext) {
+        return this.getTimeLiteral(dateCx, LiteralHour.parse);
+      } else if (dateCx instanceof parse.LiteralDayContext) {
+        return this.getTimeLiteral(dateCx, LiteralDay.parse);
+      } else if (dateCx instanceof parse.LiteralWeekContext) {
+        return this.getTimeLiteral(dateCx, LiteralWeek.parse);
+      } else if (dateCx instanceof parse.LiteralMonthContext) {
+        return this.getTimeLiteral(dateCx, LiteralMonth.parse);
+      } else if (dateCx instanceof parse.LiteralQuarterContext) {
+        return this.getTimeLiteral(dateCx, LiteralQuarter.parse);
+      } else if (dateCx instanceof parse.LiteralYearContext) {
+        return this.getTimeLiteral(dateCx, LiteralYear.parse);
+      }
+      return null;
+    } else if (literalCx instanceof parse.ExprArrayLiteralContext) {
+      this.notAllowed(literalCx, 'array literals');
+      return null;
+    } else if (literalCx instanceof parse.ExprLiteralRecordContext) {
+      this.notAllowed(literalCx, 'record literals');
+      return null;
+    } else if (literalCx instanceof parse.ExprStringContext) {
+      const [result, errors] = getPlainString(literalCx);
+      for (const error of errors) {
+        if (error instanceof ParserRuleContext) {
+          this.contextError(
+            error,
+            'illegal-query-interpolation-outside-sql-block',
+            '%{ query } illegal in this string'
+          );
+        }
+      }
+      return {kind: 'string_literal', string_value: result ?? ''};
+    } else if (literalCx instanceof parse.ExprBoolContext) {
+      return {
+        kind: 'boolean_literal',
+        boolean_value: literalCx.TRUE() !== null,
+      };
+    } else if (literalCx instanceof parse.ExprNumberContext) {
+      const n = Number(literalCx.text);
+      return {kind: 'number_literal', number_value: n};
+    } else if (literalCx instanceof parse.ExprNULLContext) {
+      return {kind: 'null_literal'};
+    } else if (literalCx instanceof parse.FilterString_stubContext) {
+      const filterContext = literalCx.getChild(0);
+      if (filterContext instanceof parse.FilterStringContext) {
+        const filterString = this.getFilterString(filterContext);
+        if (filterString) {
+          return {
+            kind: 'filter_expression_literal',
+            filter_expression_value: filterString,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  getDrill(
+    drillCx: parse.DrillStatementContext
+  ): Malloy.DrillOperation[] | null {
+    const exprs = drillCx.drillClauseList().fieldExpr();
+    const where = exprs.map(exprCx => this.getFilterExpr(exprCx));
+    if (where.some(w => w === null)) {
+      return null;
+    }
+    return where as Malloy.DrillOperation[];
+  }
+
+  getWhere(
+    whereCx: parse.WhereStatementContext
+  ): Malloy.FilterOperation[] | null {
+    const exprs = whereCx.filterClauseList().fieldExpr();
+    const where = exprs.map(exprCx => this.getFilterExpr(exprCx));
+    if (where.some(w => w === null)) {
+      return null;
+    }
+    return where as Malloy.FilterOperation[];
+  }
+
+  getHaving(
+    havingCx: parse.HavingStatementContext
+  ): Malloy.FilterOperation[] | null {
+    const exprs = havingCx.filterClauseList().fieldExpr();
+    const having = exprs.map(exprCx => this.getFilterExpr(exprCx));
+    if (having.some(h => h === null)) {
+      return null;
+    }
+    return having as Malloy.FilterOperation[];
   }
 
   protected combineAnnotations(

@@ -22,20 +22,17 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {MalloyTranslator, TranslateResponse} from '..';
+import type {MalloyTranslator, TranslateResponse} from '..';
 import {
-  CompositeFieldUsage,
-  DocumentLocation,
-  DocumentRange,
+  bareFieldUsage,
+  type DocumentLocation,
+  type DocumentRange,
+  type Expr,
 } from '../../model';
 import {exprToStr} from './expr-to-str';
-import {
-  BetaExpression,
-  MarkedSource,
-  pretty,
-  TestTranslator,
-} from './test-translator';
-import {LogSeverity} from '../parse-log';
+import type {MarkedSource} from './test-translator';
+import {BetaExpression, pretty, TestTranslator} from './test-translator';
+import type {LogSeverity} from '../parse-log';
 
 type MessageProblemSpec = {
   severity: LogSeverity;
@@ -82,7 +79,8 @@ declare global {
        * Warnings are ignored, so need to be checked seperately
        */
       compilesTo(exprString: string): R;
-      hasCompositeUsage(compositeUsage: CompositeFieldUsage): R;
+      toBeExpr(exprString: string): R;
+      hasFieldUsage(paths: string[][]): R;
     }
   }
 }
@@ -274,15 +272,21 @@ expect.extend({
     if (!badRefs.pass) {
       return badRefs;
     }
-    const rcvExpr = exprToStr(bx.generated().value, undefined);
+    const toExpr = bx.generated().value;
+    const rcvExpr = exprToStr(toExpr, undefined);
     const pass = this.equals(rcvExpr, expr);
     const msg = pass ? `Matched: ${rcvExpr}` : this.utils.diff(expr, rcvExpr);
     return {pass, message: () => `${msg}`};
   },
-  hasCompositeUsage: function (
-    tx: TestSource,
-    compositeFieldUsage: CompositeFieldUsage
-  ) {
+  toBeExpr: function (expr: Expr, exprString: string) {
+    const rcvExpr = exprToStr(expr, undefined);
+    const pass = this.equals(rcvExpr, exprString);
+    const msg = pass
+      ? `Matched: ${rcvExpr}`
+      : this.utils.diff(exprString, rcvExpr);
+    return {pass, message: () => `${msg}`};
+  },
+  hasFieldUsage: function (tx: TestSource, paths: string[][]) {
     let bx: BetaExpression;
     if (typeof tx === 'string') {
       bx = new BetaExpression(tx);
@@ -310,11 +314,18 @@ expect.extend({
     if (!badRefs.pass) {
       return badRefs;
     }
-    const actual = bx.generated().compositeFieldUsage;
-    const pass = this.equals(actual, compositeFieldUsage);
+    const actual = bx.generated().fieldUsage;
+    const actualPaths = actual.filter(u => bareFieldUsage(u)).map(u => u.path);
+    // there is no guarantee of the order of field usage data, so we sort the two lists
+    // so i need to compare sorted versions of the two lists... we can sort on path.join('.)
+    // maybe make a lambda for that and pass it to sort
+    const pass = this.equals(
+      actualPaths.sort((a, b) => a.join('.').localeCompare(b.join('.'))),
+      paths.sort((a, b) => a.join('.').localeCompare(b.join('.')))
+    );
     const msg = pass
       ? `Matched: ${actual}`
-      : this.utils.diff(compositeFieldUsage, actual);
+      : this.utils.diff(paths, actualPaths);
     return {pass, message: () => `${msg}`};
   },
 });
@@ -409,7 +420,7 @@ function checkForProblems(
       }
     }
     if (i !== msgs.length) {
-      explain.push(...msgs.slice(i).map(m => `Missing: ${m}`));
+      explain.push(...msgs.slice(i).map(m => `Missing: ${JSON.stringify(m)}`));
     }
     if (!allowAdditionalErrors && i !== errList.length) {
       explain.push(

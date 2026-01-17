@@ -5,11 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import {renderTimeString} from '../util';
-import {RendererProps} from './types';
+import {renderDateTimeField} from './render-numeric-field';
+import type {RendererProps} from './types';
 
 export function renderTime({dataColumn}: RendererProps) {
-  if (!dataColumn.field.isAtomic())
+  if (!dataColumn.field.isBasic())
     throw new Error(
       `Time renderer error: field ${dataColumn.field.name} is not an atomic field`
     );
@@ -19,9 +19,8 @@ export function renderTime({dataColumn}: RendererProps) {
     );
 
   const value = dataColumn.value;
-  return renderTimeString(
-    value,
-    dataColumn.field.isDate(),
-    dataColumn.field.timeframe
-  );
+  return renderDateTimeField(dataColumn.field, value, {
+    isDate: dataColumn.field.isDate(),
+    timeframe: dataColumn.field.timeframe,
+  });
 }

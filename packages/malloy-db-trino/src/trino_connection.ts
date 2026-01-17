@@ -21,7 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {
+import type {
   ConnectionConfig,
   MalloyQueryData,
   PersistSQLResults,
@@ -31,32 +31,32 @@ import {
   QueryOptionsReader,
   QueryRunStats,
   RunSQLOptions,
-  TrinoDialect,
   StructDef,
   TableSourceDef,
   SQLSourceDef,
   AtomicTypeDef,
-  mkFieldDef,
-  isScalarArray,
   RecordTypeDef,
   Dialect,
   FieldDef,
-  TinyParser,
-  isRepeatedRecord,
   TestableConnection,
   SQLSourceRequest,
+} from '@malloydata/malloy';
+import {
+  TrinoDialect,
+  mkFieldDef,
+  isBasicArray,
+  TinyParser,
+  isRepeatedRecord,
   sqlKey,
 } from '@malloydata/malloy';
 
 import {BaseConnection} from '@malloydata/malloy/connection';
-
-import {
-  PrestoClient,
-  PrestoClientConfig,
-  PrestoQuery,
-} from '@prestodb/presto-js-client';
+import type {PrestoClientConfig, PrestoQuery} from '@prestodb/presto-js-client';
+import {PrestoClient} from '@prestodb/presto-js-client';
 import {randomUUID} from 'crypto';
-import {Trino, ConnectionOptions, BasicAuth} from 'trino-client';
+import type {ConnectionOptions} from 'trino-client';
+import {Trino, BasicAuth} from 'trino-client';
+import {DateTime as LuxonDateTime} from 'luxon';
 
 export interface TrinoManagerOptions {
   credentials?: {
@@ -85,8 +85,7 @@ export type TrinoConnectionOptions = ConnectionConfig;
 export interface BaseRunner {
   runSQL(
     sql: string,
-    limit: number | undefined,
-    abortSignal?: AbortSignal
+    options: RunSQLOptions
   ): Promise<{
     rows: unknown[][];
     columns: {name: string; type: string; error?: string}[];
@@ -103,7 +102,7 @@ class PrestoRunner implements BaseRunner {
       host: config.server,
       port: config.port,
       schema: config.schema,
-      timezone: 'America/Costa_Rica',
+      timezone: 'UTC',
       user: config.user || 'anyone',
       extraHeaders: {'X-Presto-Session': 'legacy_unnest=true'},
     };
@@ -115,13 +114,11 @@ class PrestoRunner implements BaseRunner {
     }
     this.client = new PrestoClient(prestoClientConfig);
   }
-  async runSQL(
-    sql: string,
-    limit: number | undefined,
-    _abortSignal?: AbortSignal
-  ) {
+  async runSQL(sql: string, options: RunSQLOptions = {}) {
     let ret: PrestoQuery | undefined = undefined;
-    const q = limit ? `SELECT * FROM(${sql}) LIMIT ${limit}` : sql;
+    const q = options.rowLimit
+      ? `SELECT * FROM(${sql}) LIMIT ${options.rowLimit}`
+      : sql;
     let error: string | undefined = undefined;
     try {
       ret = (await this.client.query(q)) || [];
@@ -152,11 +149,7 @@ class TrinoRunner implements BaseRunner {
       auth: new BasicAuth(config.user!, config.password || ''),
     });
   }
-  async runSQL(
-    sql: string,
-    limit: number | undefined,
-    _abortSignal?: AbortSignal
-  ) {
+  async runSQL(sql: string, options: RunSQLOptions = {}) {
     const result = await this.client.query(sql);
     let queryResult = await result.next();
     if (queryResult.value.error) {
@@ -169,10 +162,13 @@ class TrinoRunner implements BaseRunner {
     const columns = queryResult.value.columns;
 
     const outputRows: unknown[][] = [];
-    while (queryResult !== null && (!limit || outputRows.length < limit)) {
+    while (
+      queryResult !== null &&
+      (!options.rowLimit || outputRows.length < options.rowLimit)
+    ) {
       const rows = queryResult.value.data ?? [];
       for (const row of rows) {
-        if (!limit || outputRows.length < limit) {
+        if (!options.rowLimit || outputRows.length < options.rowLimit) {
           outputRows.push(row as unknown[]);
         }
       }
@@ -250,9 +246,8 @@ export abstract class TrinoPrestoConnection
         retRow[field.name] = this.convertRow(field.fields, row[i]);
       } else if (isRepeatedRecord(field)) {
         retRow[field.name] = this.convertNest(field.fields, row[i]);
-      } else if (field.type === 'array') {
-        // mtoy todo don't understand this line actually
-        retRow[field.name] = this.convertNest(field.fields.slice(0, 1), row[i]);
+      } else if (isBasicArray(field)) {
+        retRow[field.name] = this.unpackArray([], row[i]);
       } else {
         retRow[field.name] = row[i] ?? null;
       }
@@ -277,11 +272,7 @@ export abstract class TrinoPrestoConnection
     // TODO(figutierrez): Use.
     _rowIndex = 0
   ): Promise<MalloyQueryData> {
-    const r = await this.client.runSQL(
-      sqlCommand,
-      options.rowLimit,
-      options.abortSignal
-    );
+    const r = await this.client.runSQL(sqlCommand, options);
 
     if (r.error) {
       throw new Error(r.error);
@@ -314,7 +305,7 @@ export abstract class TrinoPrestoConnection
       return this.convertRow(colSchema.fields, rawRow);
     } else if (isRepeatedRecord(colSchema)) {
       return this.convertNest(colSchema.fields, rawRow) as QueryValue;
-    } else if (isScalarArray(colSchema)) {
+    } else if (isBasicArray(colSchema)) {
       const elType = colSchema.elementTypeDef;
       let theArray = this.unpackArray([], rawRow);
       if (elType.type === 'array') {
@@ -324,9 +315,27 @@ export abstract class TrinoPrestoConnection
     } else if (colSchema.type === 'number' && typeof rawRow === 'string') {
       // decimal numbers come back as strings
       return Number(rawRow);
-    } else if (colSchema.type === 'timestamp' && typeof rawRow === 'string') {
+    } else if (
+      (colSchema.type === 'timestamp' || colSchema.type === 'timestamptz') &&
+      typeof rawRow === 'string'
+    ) {
       // timestamps come back as strings
-      return new Date(rawRow as string);
+      if (colSchema.type === 'timestamptz') {
+        // TIMESTAMP WITH TIME ZONE format: "2020-02-20 00:00:00 America/Mexico_City"
+        const trinoTzPattern =
+          /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?) (.+)$/;
+        const match = (rawRow as string).match(trinoTzPattern);
+        if (match) {
+          const [, dateTimePart, tzName] = match;
+          // Use Luxon to parse with timezone awareness
+          const dt = LuxonDateTime.fromSQL(dateTimePart, {zone: tzName});
+          if (dt.isValid) {
+            return dt.toJSDate();
+          }
+        }
+      }
+      // For plain timestamps, Trino returns UTC values - append 'Z' to parse as UTC
+      return new Date(rawRow + 'Z');
     } else {
       return rawRow as QueryValue;
     }
@@ -379,7 +388,7 @@ export abstract class TrinoPrestoConnection
   ): Promise<void>;
 
   protected async executeAndWait(sqlBlock: string): Promise<void> {
-    await this.client.runSQL(sqlBlock, undefined);
+    await this.client.runSQL(sqlBlock, {});
     // TODO: make sure failure is handled correctly.
     //while (!(await result.next()).done);
   }
@@ -392,7 +401,7 @@ export abstract class TrinoPrestoConnection
   structDefFromSchema(rows: string[][], structDef: StructDef): void {
     for (const row of rows) {
       const name = row[0];
-      const type = row[4] || row[1];
+      const type = row[4] && typeof row[4] === 'string' ? row[4] : row[1];
       const malloyType = mkFieldDef(this.malloyTypeFromTrinoType(type), name);
       structDef.fields.push(mkFieldDef(malloyType, name));
     }
@@ -404,7 +413,7 @@ export abstract class TrinoPrestoConnection
     element: string
   ): Promise<StructDef> {
     try {
-      const queryResult = await this.client.runSQL(sqlBlock, undefined);
+      const queryResult = await this.client.runSQL(sqlBlock, {});
 
       if (queryResult.error) {
         // TODO: handle.
@@ -677,6 +686,12 @@ class TrinoPrestoSchemaParser extends TinyParser {
             fields: elType.fields,
           }
         : {type: 'array', elementTypeDef: elType};
+    } else if (typToken.text === 'map' && this.next('(')) {
+      const _keyType = this.typeDef();
+      this.next(',');
+      const _valType = this.typeDef();
+      this.next(')');
+      return {type: 'sql native'};
     } else if (typToken.type === 'id') {
       const sqlType = typToken.text.toLowerCase();
       if (sqlType === 'varchar') {
@@ -689,7 +704,9 @@ class TrinoPrestoSchemaParser extends TinyParser {
         }
         if (this.peek().text === 'with') {
           this.nextText('with', 'time', 'zone');
+          return {type: 'timestamptz'};
         }
+        return {type: 'timestamp'};
       }
       const typeDef = this.dialect.sqlTypeToMalloyType(sqlType);
       if (typeDef.type === 'number' && sqlType === 'decimal') {

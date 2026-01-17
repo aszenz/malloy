@@ -5,10 +5,15 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import * as Malloy from './types';
+import type * as Malloy from './types';
 export * from './types';
-export {queryToMalloy} from './to_malloy';
-export {nestUnions} from './nest_unions';
+export {queryToMalloy, filterToMalloy} from './to_malloy';
+export {
+  nestUnions,
+  unnestUnions,
+  convertFromThrift,
+  convertToThrift,
+} from './nest_unions';
 
 export const test: Malloy.ModelInfo = {
   entries: [
@@ -242,7 +247,7 @@ export const thingy2asdf: Malloy.Query = {
             kind: 'where',
             filter: {
               kind: 'filter_string',
-              field_reference: {name: 'carrier'},
+              expression: {kind: 'field_reference', name: 'carrier'},
               filter: 'WN',
             },
           },

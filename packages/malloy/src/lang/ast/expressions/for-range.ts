@@ -24,17 +24,19 @@
 import {errorFor} from '../ast-utils';
 import * as TDU from '../typedesc-utils';
 import {castTo, resolution, timeOffset} from '../time-utils';
-import {BinaryMalloyOperator} from '../types/binary_operators';
-import {ExprValue, computedErrorExprValue} from '../types/expr-value';
+import {TD} from '../../../model/malloy_types';
+import type {BinaryMalloyOperator} from '../types/binary_operators';
+import type {ExprValue} from '../types/expr-value';
+import {computedErrorExprValue} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
-import {FieldSpace} from '../types/field-space';
+import type {FieldSpace} from '../types/field-space';
 import {ExprTime} from './expr-time';
 import {Range} from './range';
-import {Timeframe} from './time-frame';
+import type {Timeframe} from './time-frame';
 
 export class ForRange extends ExpressionDef {
   elementType = 'forRange';
-  legalChildTypes = [TDU.timestampT, TDU.dateT];
+  legalChildTypes = [TDU.timestampT, TDU.timestamptzT, TDU.dateT];
   constructor(
     readonly from: ExpressionDef,
     readonly duration: ExpressionDef,
@@ -73,10 +75,10 @@ export class ForRange extends ExpressionDef {
     // to do the computaion with timestamps.
     let rangeType = resolution(units);
 
-    // Next, if the beginning of the range is a timestamp, then we
-    // also have to do the computation as a timestamp
-    if (startV.type === 'timestamp') {
-      rangeType = 'timestamp';
+    // Next, if the beginning of the range is a timestamp or timestamptz, then we
+    // also have to do the computation as a timestamp (or timestamptz)
+    if (TD.isAnyTimestamp(startV)) {
+      rangeType = startV.type;
     }
 
     // everything is dates, do date math

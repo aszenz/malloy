@@ -21,22 +21,25 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+import type * as Malloy from '@malloydata/malloy-interfaces';
 import {DateTime as LuxonDateTime} from 'luxon';
 
-import {
+import type {
   TemporalFieldType,
   TimestampUnit,
-  isTemporalType,
-  TimeLiteralNode,
+  TimeLiteralExpr,
 } from '../../../model/malloy_types';
+import {isTemporalType, TD} from '../../../model/malloy_types';
 
-import {ExprValue, literalTimeResult} from '../types/expr-value';
-import {FieldSpace} from '../types/field-space';
+import type {ExprValue} from '../types/expr-value';
+import {literalTimeResult} from '../types/expr-value';
+import type {FieldSpace} from '../types/field-space';
 import {Range} from './range';
 import {ExprTime} from './expr-time';
 import {ExpressionDef, getMorphicValue} from '../types/expression-def';
-import {TimeResult} from '../types/time-result';
-import {BinaryMalloyOperator} from '../types/binary_operators';
+import type {TimeResult} from '../types/time-result';
+import type {BinaryMalloyOperator} from '../types/binary_operators';
+import {Dialect} from '../../../dialect/dialect';
 
 export class TimeFormatError extends Error {}
 
@@ -75,7 +78,7 @@ const fTimestamp = `${fMinute}:ss`;
 /**
  * Literals specified with an @ in Malloy all become one of these
  */
-abstract class TimeLiteral extends ExpressionDef {
+export abstract class TimeLiteral extends ExpressionDef {
   literalPart: string;
   nextLit?: string;
   timeZone?: string;
@@ -91,34 +94,95 @@ abstract class TimeLiteral extends ExpressionDef {
     }
   }
 
-  protected makeLiteral(val: string, typ: TemporalFieldType): TimeLiteralNode {
-    const timeFrag: TimeLiteralNode = {
-      node: 'timeLiteral',
-      literal: val,
-      typeDef: {type: typ},
-    };
-    if (this.timeZone) {
-      timeFrag.timezone = this.timeZone;
-    }
-    return timeFrag;
+  protected makeLiteral(
+    fs: FieldSpace,
+    val: string,
+    typ: TemporalFieldType,
+    units: TimestampUnit | undefined
+  ): TimeLiteralExpr {
+    return Dialect.makeTimeLiteralNode(
+      fs.dialectObj(),
+      val,
+      this.timeZone,
+      units,
+      typ
+    );
   }
 
-  protected makeValue(val: string, dataType: TemporalFieldType): TimeResult {
-    const value = this.makeLiteral(val, dataType);
+  protected makeValue(
+    fs: FieldSpace,
+    val: string,
+    dataType: TemporalFieldType
+  ): TimeResult {
+    const value = this.makeLiteral(fs, val, dataType, this.units);
     return literalTimeResult({
       value,
-      dataType: {type: dataType},
+      dataType: value.typeDef,
       timeframe: this.units,
     });
   }
 
-  getExpression(_fs: FieldSpace): ExprValue {
-    return this.makeValue(this.literalPart, this.timeType);
+  getStableLiteral(): Malloy.LiteralValue {
+    const value = this.getValue();
+    let granularity = value.timeframe;
+    const node = value.value;
+
+    if (node.node === 'dateLiteral') {
+      if (
+        granularity === 'hour' ||
+        granularity === 'minute' ||
+        granularity === 'second'
+      ) {
+        // TODO should probably just throw...
+        granularity = 'day';
+      }
+      return {
+        kind: 'date_literal',
+        date_value: node.literal,
+        granularity,
+      };
+    } else if (node.node === 'timestampLiteral') {
+      return {
+        kind: 'timestamp_literal',
+        timestamp_value: node.literal,
+        granularity,
+        timezone: node.timezone,
+      };
+    } else if (node.node === 'timestamptzLiteral') {
+      return {
+        kind: 'timestamp_literal',
+        timestamp_value: node.literal,
+        granularity,
+        timezone: node.timezone,
+      };
+    }
+
+    throw new Error(`Unexpected time literal node type: ${node.node}`);
   }
 
-  getNext(): ExprValue | undefined {
+  getValue() {
+    // Used for stable literals - no dialect context, so pass undefined
+    const value = Dialect.makeTimeLiteralNode(
+      undefined,
+      this.literalPart,
+      this.timeZone,
+      this.units,
+      this.timeType
+    );
+    return literalTimeResult({
+      value,
+      dataType: value.typeDef,
+      timeframe: this.units,
+    });
+  }
+
+  getExpression(fs: FieldSpace): ExprValue {
+    return this.makeValue(fs, this.literalPart, this.timeType);
+  }
+
+  getNext(fs: FieldSpace): ExprValue | undefined {
     if (this.nextLit) {
-      return this.makeValue(this.nextLit, this.timeType);
+      return this.makeValue(fs, this.nextLit, this.timeType);
     }
   }
 
@@ -147,6 +211,7 @@ export class LiteralTimestamp extends TimeLiteral {
     const hasSubsecs = literalTs.match(/^([^.,]+)[,.](\d+)$/);
     if (hasSubsecs) {
       literalTs = hasSubsecs[1];
+      units = undefined;
       // subSecs = hasSubsecs[2];
       // mtoy TODO subsecond units not ignored
     }
@@ -189,12 +254,38 @@ class GranularLiteral extends TimeLiteral {
   ): ExprValue {
     // We have a chance to write our own range comparison will all constants.
     let rangeStart = this.getExpression(fs);
-    let rangeEnd = this.getNext();
+    let rangeEnd = this.getNext(fs);
 
     if (rangeEnd) {
       const testValue = left.getExpression(fs);
 
-      if (testValue.type === 'timestamp') {
+      if (testValue.type === 'date' && op === '=' && this.units === 'day') {
+        // TODO remove the === 'day' check above and warn
+        // if (this.units !== 'day') {
+        //   this.logWarning(
+        //     'time-equality-not-granular',
+        //     `Equality comparisons of a date to a literal ${this.units} will compare the first day of the ${this.units}; use a literal day instead, or use \`?\` to check whether the date is within the ${this.units}.`
+        //   );
+        // }
+        return super.apply(fs, op, left);
+      }
+
+      if (
+        TD.isAnyTimestamp(testValue) &&
+        op === '=' &&
+        this.units === undefined
+      ) {
+        // TODO remove the === 'second' check above and warn
+        // if (this.units !== 'second') {
+        //   this.logWarning(
+        //     'time-equality-not-granular',
+        //     `Equality comparisons of a timestamp to a literal ${this.units} will compare the first instant of the ${this.units}; use a literal timestamp (to the second) instead, or use \`?\` to check whether the date is within the ${this.units}.`
+        //   );
+        // }
+        return super.apply(fs, op, left);
+      }
+
+      if (TD.isAnyTimestamp(testValue)) {
         const newStart = getMorphicValue(rangeStart, 'timestamp');
         const newEnd = getMorphicValue(rangeEnd, 'timestamp');
         if (newStart && newEnd) {
@@ -253,18 +344,25 @@ abstract class DateBasedLiteral extends GranularLiteral {
     super(tm, units, 'date', nextLit);
   }
 
-  getExpression(_fs: FieldSpace): ExprValue {
-    const dateValue = this.makeValue(this.literalPart, 'date');
+  getExpression(fs: FieldSpace): ExprValue {
+    const dateValue = this.makeValue(fs, this.literalPart, 'date');
     const timestamp = this.makeLiteral(
+      fs,
       `${this.literalPart} 00:00:00`,
-      'timestamp'
+      'timestamp',
+      this.units
     );
     return {...dateValue, morphic: {timestamp}, evalSpace: 'literal'};
   }
 
-  getNext(): ExprValue | undefined {
-    const dateValue = this.makeValue(this.nextLit, 'date');
-    const timestamp = this.makeLiteral(`${this.nextLit} 00:00:00`, 'timestamp');
+  getNext(fs: FieldSpace): ExprValue | undefined {
+    const dateValue = this.makeValue(fs, this.nextLit, 'date');
+    const timestamp = this.makeLiteral(
+      fs,
+      `${this.nextLit} 00:00:00`,
+      'timestamp',
+      this.units
+    );
     return {...dateValue, morphic: {timestamp}};
   }
 }

@@ -23,7 +23,7 @@
  */
 
 import {inspect} from 'util';
-import {
+import type {
   DocumentLocation,
   FieldDef,
   ModelDef,
@@ -33,94 +33,211 @@ import {
   QueryFieldDef,
   StructDef,
   TurtleDef,
-  isQuerySegment,
-  isSourceDef,
   SourceDef,
   JoinBase,
   TableSourceDef,
   SQLSourceDef,
   NumberTypeDef,
+} from '../../model/malloy_types';
+import {
+  isQuerySegment,
+  isSourceDef,
   mkArrayDef,
 } from '../../model/malloy_types';
 import {ExpressionDef, MalloyElement} from '../ast';
-import {NameSpace} from '../ast/types/name-space';
-import {ModelEntry} from '../ast/types/model-entry';
+import type {NameSpace} from '../ast/types/name-space';
+import type {ModelEntry} from '../ast/types/model-entry';
 import {MalloyChildTranslator, MalloyTranslator} from '../parse-malloy';
-import {
+import type {
   DataRequestResponse,
   SQLSourceRequest,
   TranslateResponse,
 } from '../translate-response';
 import {StaticSourceSpace} from '../ast/field-space/static-space';
-import {ExprValue} from '../ast/types/expr-value';
+import type {ExprValue} from '../ast/types/expr-value';
 import {GlobalNameSpace} from '../ast/types/global-name-space';
-import {LogSeverity, MessageCode, MessageParameterType} from '../parse-log';
-import {EventStream} from '../../runtime_types';
+import type {
+  LogSeverity,
+  MessageCode,
+  MessageParameterType,
+} from '../parse-log';
+import type {EventStream} from '../../runtime_types';
 import {sqlKey} from '../../model/sql_block';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any,@typescript-eslint/explicit-module-boundary-types
-export function pretty(thing: any): string {
-  return inspect(thing, {breakLength: 72, depth: Infinity});
+export function pretty(thing: unknown): string {
+  return inspect(thing, {breakLength: 100, depth: Infinity});
 }
+
+/**
+ * For human inspection of IR objects, there is a lot of noise which makes
+ * it diifficult to read. This function makes a deep copy of the object
+ * stripping out location meta data and and fields with undefined values.
+ * Then it pretty-prints the result.
+ * @param value Some IR object
+ * @returns prettified printable version
+ */
+export function humanify(value: unknown): string {
+  const seen = new WeakMap<object, unknown>();
+
+  function isObject(u: unknown): u is object {
+    return typeof u === 'object' && u !== null;
+  }
+
+  function walk(u: unknown): unknown {
+    // primitives & null
+    if (u === null || typeof u !== 'object') return u;
+
+    // Date
+    if (u instanceof Date) return new Date(u.getTime());
+
+    // RegExp
+    if (u instanceof RegExp) return new RegExp(u.source, u.flags);
+
+    // Already visited (handle cycles)
+    if (seen.has(u as object)) return seen.get(u as object);
+
+    // Array
+    if (Array.isArray(u)) {
+      const out: unknown[] = [];
+      seen.set(u as object, out);
+      for (let i = 0; i < u.length; i++) {
+        out[i] = walk(u[i]);
+      }
+      return out;
+    }
+
+    // Map
+    if (u instanceof Map) {
+      const out = new Map<unknown, unknown>();
+      seen.set(u as object, out);
+      for (const [k, v] of u.entries()) {
+        out.set(k, walk(v));
+      }
+      return out;
+    }
+
+    // Set
+    if (u instanceof Set) {
+      const out = new Set<unknown>();
+      seen.set(u as object, out);
+      for (const v of u.values()) {
+        out.add(walk(v));
+      }
+      return out;
+    }
+
+    // Plain object or class instance: copy enumerable own properties,
+    // skipping keys "at" and "location"
+    if (isObject(u)) {
+      const out: Record<string, unknown> = {};
+      seen.set(u as object, out);
+      const src = u as Record<string, unknown>;
+      for (const key of Object.keys(src)) {
+        // skip location metadata
+        if (key === 'at' || key === 'location') continue;
+        const val = src[key];
+        // drop properties that exist but have undefined value
+        if (val === undefined) continue;
+        const w = walk(val);
+        // if the walked value is undefined, skip adding the property
+        if (w === undefined) continue;
+        out[key] = w;
+      }
+      return out;
+    }
+
+    // Fallback
+    return u;
+  }
+
+  return pretty(walk(value));
+}
+
 const intType: NumberTypeDef = {type: 'number', numberType: 'integer'};
-const mockSchema: Record<string, SourceDef> = {
-  'aTable': {
-    type: 'table',
-    name: 'aTable',
-    dialect: 'standardsql',
-    tablePath: 'aTable',
-    connection: 'test',
+const bigintType: NumberTypeDef = {type: 'number', numberType: 'bigint'};
+// Base fields shared by both duckdb and BigQuery table definitions
+const baseFields: FieldDef[] = [
+  {type: 'string', name: 'astr'},
+  {type: 'number', name: 'af', numberType: 'float'},
+  {...intType, name: 'ai'},
+  {...bigintType, name: 'abig'},
+  {type: 'date', name: 'ad'},
+  {type: 'boolean', name: 'abool'},
+  {type: 'timestamp', name: 'ats'},
+  {type: 'sql native', name: 'aun'},
+  {type: 'sql native', name: 'aweird', rawType: 'weird'},
+  {
+    type: 'array',
+    name: 'astruct',
+    elementTypeDef: {type: 'record_element'},
+    join: 'many',
     fields: [
-      {type: 'string', name: 'astr'},
-      {type: 'number', name: 'af', numberType: 'float'},
-      {...intType, name: 'ai'},
-      {type: 'date', name: 'ad'},
-      {type: 'boolean', name: 'abool'},
-      {type: 'timestamp', name: 'ats'},
-      {type: 'sql native', name: 'aun'},
-      {type: 'sql native', name: 'aweird', rawType: 'weird'},
       {
-        type: 'array',
-        name: 'astruct',
-        elementTypeDef: {type: 'record_element'},
-        join: 'many',
-        fields: [
-          {
-            name: 'column',
-            type: 'number',
-            numberType: 'integer',
-          },
-        ],
+        name: 'column',
+        type: 'number',
+        numberType: 'integer',
       },
-      {
-        type: 'record',
-        name: 'aninline',
-        fields: [{...intType, name: 'column'}],
-        join: 'one',
-        matrixOperation: 'left',
-      },
-      mkArrayDef(intType, 'ais'),
     ],
   },
-  'malloytest.carriers': {
+  {
+    type: 'record',
+    name: 'aninline',
+    fields: [{...intType, name: 'column'}],
+    join: 'one',
+    matrixOperation: 'left',
+  },
+  mkArrayDef(intType, 'ais'),
+];
+
+export const TEST_DIALECT = 'duckdb';
+export const aTableDef: TableSourceDef = {
+  type: 'table',
+  name: 'aTable',
+  dialect: TEST_DIALECT,
+  tablePath: 'aTable',
+  connection: '_db_',
+  fields: [
+    ...baseFields,
+    {type: 'timestamptz', name: 'atstz'}, // duckdb supports timestamptz
+  ],
+};
+
+// BigQuery-compatible table definition (no timestamptz support)
+export const bqTableDef: SourceDef = {
+  type: 'table',
+  name: 'aTable',
+  dialect: 'standardsql',
+  tablePath: 'aTable',
+  connection: '_bq_',
+  fields: baseFields,
+};
+
+/**
+ * A TestTranlator never actually talks to connection, instead uses
+ * some mocked schema definitions.
+ */
+
+export const mockSchema: TableSourceDef[] = [
+  aTableDef,
+  bqTableDef,
+  {
     type: 'table',
-    name: 'malloytest.carriers',
-    dialect: 'standardsql',
+    name: 'carriers',
+    dialect: TEST_DIALECT,
     tablePath: 'malloytest.carriers',
-    connection: 'bigquery',
+    connection: '_db_',
     fields: [
       {name: 'code', type: 'string'},
       {name: 'name', type: 'string'},
       {name: 'nickname', type: 'string'},
     ],
-    as: 'carriers',
   },
-  'malloytest.flights': {
+  {
     type: 'table',
-    name: 'malloytest.flights',
-    dialect: 'standardsql',
+    name: 'flights',
+    dialect: TEST_DIALECT,
     tablePath: 'malloytest.flights',
-    connection: 'bigquery',
+    connection: '_db_',
     fields: [
       {name: 'carrier', type: 'string'},
       {name: 'origin', type: 'string'},
@@ -139,14 +256,13 @@ const mockSchema: Record<string, SourceDef> = {
       {name: 'diverted', type: 'string'},
       {name: 'id2', type: 'number', numberType: 'integer'},
     ],
-    as: 'flights',
   },
-  'malloytest.airports': {
+  {
     type: 'table',
-    name: 'malloytest.airports',
-    dialect: 'standardsql',
+    name: 'airports',
+    dialect: TEST_DIALECT,
     tablePath: 'malloytest.airports',
-    connection: 'bigquery',
+    connection: '_db_',
     fields: [
       {name: 'id', type: 'number', numberType: 'integer'},
       {name: 'code', type: 'string'},
@@ -176,18 +292,12 @@ const mockSchema: Record<string, SourceDef> = {
       {name: 'cntl_twr', type: 'string'},
       {name: 'major', type: 'string'},
     ],
-    as: 'airports',
   },
-};
-export const aTableDef = mockSchema['aTable'];
+];
 
 const bJoinedIntoA: TableSourceDef & JoinBase = {
-  type: 'table',
-  name: 'aTable',
-  dialect: 'standardsql',
-  tablePath: 'aTable',
-  connection: 'test',
-  as: 'b',
+  ...aTableDef,
+  name: 'b',
   join: 'one',
   matrixOperation: 'left',
   onExpression: {
@@ -197,7 +307,6 @@ const bJoinedIntoA: TableSourceDef & JoinBase = {
       right: {node: 'field', path: ['b', 'astr']},
     },
   },
-  fields: aTableDef.fields,
 };
 
 /**
@@ -258,19 +367,31 @@ export class TestTranslator extends MalloyTranslator {
   allDialectsEnabled = true;
   testRoot?: TestRoot;
   /*
+   * There are two connections:
+   *   _db_  - duckdb dialect, with the following tables ...
+   *      aTable, malloytest.carriers, malloytest.flights, malloytest.airports
+   *   _bq_  - bigquery/standardsql dialect, with one table
+   *      aTable
+   *
+   * The "aTable" table is a mocked table with one column of each type.
+   * The _bq_ version does not have the timestamptz column, and when
+   * DATETIME support is added, the _db_ version will not have that.
+   *
    * All test source files can assume that an import of this
-
    *
-   * Also the following tables will be available on _db_
-   *   aTable, malloytest.carriers, malloytest.flights, malloytest.airports
+   *   source:
+   *     bq_a is _bq_.table('aTable') extend { primary_key: astr }
+   *     carriers is _db_.table('malloytest.carriers')
+   *     flights is _db_.table('malloytest.flights')
+   *     airports is _db_.table('malloytest.airports')
+   *     a is _db_.table('aTable') extend { primary_key: astr }
+   *     b is a
+   *     ab is a extend {
+   *       join_one: b with astr
+   *       measure: acount is count()
+   *       view: aturtle is { group_by: astr; aggregate: acount }
+   *     }
    *
-   *   source: a is _db_.table('aTable') extend { primary_key: astr }
-   *   source: b is a
-   *   source: ab is a extend {
-   *     join_one: b with astr
-   *     measure: acount is count()
-   *     query: aturtle is { group_by: astr; aggregate: acount }
-   *   }
    */
 
   internalModel: ModelDef = {
@@ -280,8 +401,10 @@ export class TestTranslator extends MalloyTranslator {
     dependencies: {},
     contents: {
       _db_: {type: 'connection', name: '_db_'},
-      a: {...aTableDef, primaryKey: 'astr', as: 'a'},
-      b: {...aTableDef, primaryKey: 'astr', as: 'b'},
+      _bq_: {type: 'connection', name: '_bq_'},
+      a: {...aTableDef, primaryKey: 'astr', name: 'a'},
+      b: {...aTableDef, primaryKey: 'astr', name: 'b'},
+      bq_a: {...bqTableDef, primaryKey: 'astr', name: 'bq_a'},
       ab: {
         ...aTableDef,
         primaryKey: 'astr',
@@ -306,6 +429,17 @@ export class TestTranslator extends MalloyTranslator {
                   {type: 'fieldref', path: ['astr']},
                   {type: 'fieldref', path: ['acount']},
                 ],
+                outputStruct: {
+                  type: 'query_result',
+                  name: 'result',
+                  fields: [
+                    {type: 'string', name: 'astr'},
+                    {type: 'string', name: 'acount'},
+                  ],
+                  connection: 'test',
+                  dialect: TEST_DIALECT,
+                },
+                isRepeated: true,
               },
             ],
           },
@@ -327,9 +461,11 @@ export class TestTranslator extends MalloyTranslator {
     if (internalModel !== undefined) {
       this.internalModel = internalModel;
     }
-    for (const tableName in mockSchema) {
-      this.schemaZone.define(tableName, mockSchema[tableName]);
-      this.schemaZone.define(`_db_:${tableName}`, mockSchema[tableName]);
+    for (const actualSchema of mockSchema) {
+      this.schemaZone.define(
+        `${actualSchema.connection}:${actualSchema.tablePath}`,
+        actualSchema
+      );
     }
   }
 
@@ -452,7 +588,7 @@ export class BetaExpression extends TestTranslator {
   private testFS() {
     const aStruct = this.internalModel.contents[this.sourceName];
     if (isSourceDef(aStruct)) {
-      const tstFS = new StaticSourceSpace(aStruct);
+      const tstFS = new StaticSourceSpace(aStruct, 'public');
       return tstFS;
     } else {
       throw new Error("Can't get simple namespace for expression tests");
@@ -641,8 +777,8 @@ export function getSelectOneStruct(sqlBlock: SQLSourceRequest): {
     [key]: {
       type: 'sql_select',
       name: key,
-      dialect: 'standardsql',
-      connection: 'bigquery',
+      dialect: TEST_DIALECT,
+      connection: '_db_',
       selectStr: sqlBlock.selectStr,
       fields: [{type: 'number', name: 'one'}],
     },

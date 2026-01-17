@@ -8,7 +8,7 @@
 import {diff} from 'jest-diff';
 import * as nearley from 'nearley';
 import ftemporal_grammar from '../lib/ftemporal_parser';
-import {TemporalClause} from '../filter_clause';
+import type {TemporalFilter} from '../filter_interface';
 import {TemporalFilterExpression} from '../temporal_filter_expression';
 import {inspect} from 'util';
 
@@ -16,7 +16,7 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace jest {
     interface Matchers<R> {
-      isTemporalFilter(expected: TemporalClause, unparse?: string): R;
+      isTemporalFilter(expected: TemporalFilter, unparse?: string): R;
     }
   }
 }
@@ -24,7 +24,7 @@ declare global {
 expect.extend({
   isTemporalFilter(
     src: string,
-    expectedParse: TemporalClause,
+    expectedParse: TemporalFilter,
     expectedUnparse?: string
   ) {
     const fstring_parser = new nearley.Parser(
@@ -103,6 +103,12 @@ describe('temporal filter expressions', () => {
       expect('2001-02-03-WK').isTemporalFilter({
         operator: 'in',
         in: {moment: 'literal', literal: '2001-02-03-WK', units: 'week'},
+      });
+    });
+    test('literal month', () => {
+      expect('2001-01').isTemporalFilter({
+        operator: 'in',
+        in: {moment: 'literal', literal: '2001-01', units: 'month'},
       });
     });
     test('literal quarter', () => {
@@ -299,12 +305,63 @@ describe('temporal filter expressions', () => {
         before: {moment: 'today'},
       });
     });
-    test('not after tomorrow', () => {
-      expect('not after tomorrow').isTemporalFilter({
+    test('starting today', () => {
+      expect('starting today').isTemporalFilter({
+        operator: 'before',
+        before: {moment: 'today'},
+        not: true,
+      });
+    });
+    test('not-starting today', () => {
+      expect('not starting today').isTemporalFilter(
+        {
+          operator: 'before',
+          before: {moment: 'today'},
+        },
+        'before today'
+      );
+    });
+    test('not-before today', () => {
+      expect('not before today').isTemporalFilter(
+        {
+          operator: 'before',
+          before: {moment: 'today'},
+          not: true,
+        },
+        'starting today'
+      );
+    });
+    test('after tomorrow', () => {
+      expect('after tomorrow').isTemporalFilter({
+        operator: 'after',
+        after: {moment: 'tomorrow'},
+      });
+    });
+    test('not-after tomorrow', () => {
+      expect('not after tomorrow').isTemporalFilter(
+        {
+          operator: 'after',
+          not: true,
+          after: {moment: 'tomorrow'},
+        },
+        'through tomorrow'
+      );
+    });
+    test('through tomorrow', () => {
+      expect('through tomorrow').isTemporalFilter({
         operator: 'after',
         not: true,
         after: {moment: 'tomorrow'},
       });
+    });
+    test('not-through tomorrow', () => {
+      expect('not through tomorrow').isTemporalFilter(
+        {
+          operator: 'after',
+          after: {moment: 'tomorrow'},
+        },
+        'after tomorrow'
+      );
     });
     test('yesterday to tomorrow', () => {
       expect('yesterday to tomorrow').isTemporalFilter({
@@ -351,13 +408,16 @@ describe('temporal filter expressions', () => {
       });
     });
     test('and', () => {
-      expect('not before tomorrow and after yesterday').isTemporalFilter({
-        operator: 'and',
-        members: [
-          {operator: 'before', not: true, before: {moment: 'tomorrow'}},
-          {operator: 'after', after: {moment: 'yesterday'}},
-        ],
-      });
+      expect('Not bEfore toMorrow anD aftEr yesterDay').isTemporalFilter(
+        {
+          operator: 'and',
+          members: [
+            {operator: 'before', not: true, before: {moment: 'tomorrow'}},
+            {operator: 'after', after: {moment: 'yesterday'}},
+          ],
+        },
+        'starting tomorrow and after yesterday'
+      );
     });
   });
 

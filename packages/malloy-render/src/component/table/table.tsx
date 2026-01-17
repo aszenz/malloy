@@ -1,27 +1,46 @@
+import type {Component, JSXElement, JSX} from 'solid-js';
 import {
   createSignal,
   createMemo,
   For,
-  Component,
   mergeProps,
   Show,
   Switch,
   Match,
-  JSXElement,
-  JSX,
   onMount,
+  onCleanup,
 } from 'solid-js';
 import {getRangeSize} from '../util';
-import {getTableLayout} from './table-layout';
-import {createTableStore, TableContext, useTableContext} from './table-context';
-import tableCss from './table.css?raw';
-import {applyRenderer} from '../apply-renderer';
+import {getTableLayout, adjustLayoutForPivots} from './table-layout';
+import {
+  createTableStore,
+  TableContext,
+  useTableContext,
+  type TableContext as TableContextType,
+} from './table-context';
+import {applyRenderer} from '@/component/renderer/apply-renderer';
 import {createStore, produce} from 'solid-js/store';
-import {createVirtualizer, Virtualizer} from '@tanstack/solid-virtual';
+import type {Virtualizer} from '@tanstack/solid-virtual';
+import {createVirtualizer} from '@tanstack/solid-virtual';
 import {useConfig} from '../render';
 import {copyExplorePathQueryToClipboard} from '../result-store/result-store';
-import {Field, RecordCell, RecordOrRepeatedRecordCell} from '../../data_tree';
+import type {
+  Field,
+  RecordCell,
+  RecordOrRepeatedRecordCell,
+} from '../../data_tree';
+import {MalloyViz} from '@/api/malloy-viz';
+import styles from './table.css?raw';
 import {useResultContext} from '../result-context';
+import TransposeTable, {shouldTranspose} from './transpose-table';
+import {
+  buildPivotConfig,
+  shouldPivot,
+  getUserDefinedDimensions,
+  type PivotConfig,
+} from './pivot-utils';
+import {PivotFieldCells} from './pivot-cells';
+import {PivotHeaders} from './pivot-header';
 
 const IS_CHROMIUM = navigator.userAgent.toLowerCase().indexOf('chrome') >= 0;
 // CSS Subgrid + Sticky Positioning only seems to work reliably in Chrome
@@ -44,12 +63,12 @@ const Cell = (props: {
     const width = layout.fieldLayout(props.field).width;
     const height = layout.fieldLayout(props.field).height;
     const style: JSX.CSSProperties = {};
+    if (width) {
+      style.width = `${width}px`;
+      style['min-width'] = `${width}px`;
+      style['max-width'] = `${width}px;`;
+    }
     if (!props.isHeader) {
-      if (width) {
-        style.width = `${width}px`;
-        style['min-width'] = `${width}px`;
-        style['max-width'] = `${width}px;`;
-      }
       if (height) {
         style.height = `${height}px`;
       }
@@ -68,8 +87,8 @@ const Cell = (props: {
         displayValue: props.isHeader
           ? props.rawValue
           : typeof props.value !== 'function'
-          ? props.value
-          : null,
+            ? props.value
+            : null,
         value: typeof props.rawValue !== 'function' ? props.rawValue : null,
         fieldPath: props.field.path,
         isHeader: !!props.isHeader,
@@ -117,10 +136,10 @@ const HeaderField = (props: {field: Field; isPinned?: boolean}) => {
 
   const tableGutterLeft =
     (fieldLayout.depth > 0 && isFirst) ||
-    fieldLayout.field.renderAs === 'table';
+    fieldLayout.field.renderAs() === 'table';
   const tableGutterRight =
     (fieldLayout.depth > 0 && isLast) ||
-    (fieldLayout.depth === 0 && fieldLayout.field.renderAs === 'table');
+    (fieldLayout.depth === 0 && fieldLayout.field.renderAs() === 'table');
 
   const customLabel = props.field.tag.text('label');
   const value = customLabel ?? props.field.name.replace(/_/g, '_\u200b');
@@ -163,6 +182,26 @@ const TableField = (props: {
   row: RecordCell;
   rowPath: number[];
 }) => {
+  const tableCtx = useTableContext()!;
+
+  // Check if this field is a pivot field
+  const pivotConfig = () => tableCtx.pivotConfigs.get(props.field.key);
+
+  // If this is a pivot field, render pivot cells instead
+  if (pivotConfig()) {
+    const fieldLayout = tableCtx.layout.fieldLayout(props.field);
+    const columnRange = fieldLayout.relativeColumnRange;
+
+    return (
+      <PivotFieldCells
+        row={props.row}
+        pivotConfig={pivotConfig()!}
+        rowPath={props.rowPath}
+        startColumn={columnRange[0]}
+      />
+    );
+  }
+
   let renderValue: JSXElement = '';
   let renderAs = '';
   ({renderValue, renderAs} = applyRenderer({
@@ -175,10 +214,9 @@ const TableField = (props: {
       },
     },
   }));
-  const tableLayout = useTableContext()!.layout;
+  const tableLayout = tableCtx.layout;
   const fieldLayout = tableLayout.fieldLayout(props.field);
   const columnRange = fieldLayout.relativeColumnRange;
-  const tableCtx = useTableContext();
   const isHighlightedRow = () => {
     return (
       JSON.stringify(props.rowPath) ===
@@ -197,7 +235,7 @@ const TableField = (props: {
     style.grid = 'auto / subgrid';
   }
   // TODO: review what should be sticky
-  else if (SUPPORTS_STICKY && props.field.isAtomic()) {
+  else if (SUPPORTS_STICKY && props.field.isBasic()) {
     style.position = 'sticky';
     style.top = `var(--malloy-render--table-header-cumulative-height-${fieldLayout.depth})`;
   }
@@ -223,9 +261,9 @@ const TableField = (props: {
   };
 
   const config = useConfig();
-  const metadata = useResultContext();
   const isDrillingEnabled = config.tableConfig().enableDrill;
-  const handleClick = async evt => {
+  const metadata = useResultContext();
+  const handleClick = async (evt: MouseEvent) => {
     evt.stopPropagation();
     if (isDrillingEnabled && !DRILL_RENDERER_IGNORE_LIST.includes(renderAs)) {
       copyExplorePathQueryToClipboard({
@@ -291,6 +329,37 @@ const MalloyTableRoot = (_props: {
 
   const root = props.data.root().field;
 
+  // Check if a field is a child of a pivot field
+  const isChildOfPivotField = (field: Field): boolean => {
+    let current = field.parent;
+    while (current) {
+      if (tableCtx.pivotConfigs.has(current.key)) {
+        return true;
+      }
+      current = current.parent;
+    }
+    return false;
+  };
+
+  // Check if a field is a sibling of a pivot field (same parent, same depth)
+  const isSiblingOfPivotField = (field: Field, depth: number): boolean => {
+    const parent = field.parent;
+    if (!parent) return false;
+    // Check if any pivot field has the same parent and depth
+    for (const [pivotKey] of tableCtx.pivotConfigs.entries()) {
+      const pivotLayout = tableCtx.layout.fieldHeaderRangeMap[pivotKey];
+      const pivotField = root.fieldAt(pivotKey);
+      if (
+        pivotLayout &&
+        pivotLayout.depth === depth &&
+        pivotField.parent === parent
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const pinnedFields = createMemo(() => {
     const fields = Object.entries(tableCtx.layout.fieldHeaderRangeMap)
       .sort((a, b) => {
@@ -303,10 +372,14 @@ const MalloyTableRoot = (_props: {
       .filter(([key, value]) => {
         const field = root.fieldAt(key);
         const parent = field.parent;
-        const parentFieldRenderer = parent?.renderAs ?? null;
+        const parentFieldRenderer = parent?.renderAs();
         const isNotRoot = value.depth >= 0;
         const isPartOfTable = isNotRoot && parentFieldRenderer === 'table';
-        return isPartOfTable;
+        // Exclude children of pivot fields - they get special pivot headers
+        const isChildOfPivot = isChildOfPivotField(field);
+        // Exclude siblings of pivot fields - they render in pivot header rows
+        const isSiblingOfPivot = isSiblingOfPivotField(field, value.depth);
+        return isPartOfTable && !isChildOfPivot && !isSiblingOfPivot;
       })
       .map(([key, value]) => ({
         fieldKey: key,
@@ -318,6 +391,75 @@ const MalloyTableRoot = (_props: {
 
   const maxPinnedHeaderDepth = createMemo(() => {
     return Math.max(...pinnedFields().map(f => f.depth));
+  });
+
+  // Get pivot fields with their layout info and sibling fields for rendering pivot headers
+  const pivotFieldsWithLayout = createMemo(() => {
+    const result: Array<{
+      field: Field;
+      config: PivotConfig;
+      startColumn: number;
+      totalColumns: number;
+      siblingFields: Array<{
+        field: Field;
+        startColumn: number;
+        endColumn: number;
+      }>;
+    }> = [];
+
+    for (const [key, config] of tableCtx.pivotConfigs.entries()) {
+      const fieldLayout = tableCtx.layout.fieldHeaderRangeMap[key];
+      if (fieldLayout) {
+        const pivotField = root.fieldAt(key);
+        const parent = pivotField.parent;
+        const pivotDepth = fieldLayout.depth;
+
+        // Find sibling fields (same parent, same depth, not a pivot)
+        const siblingFields: Array<{
+          field: Field;
+          startColumn: number;
+          endColumn: number;
+        }> = [];
+
+        if (parent) {
+          for (const [sibKey, sibLayout] of Object.entries(
+            tableCtx.layout.fieldHeaderRangeMap
+          )) {
+            if (sibKey === key) continue; // Skip the pivot field itself
+            if (sibLayout.depth !== pivotDepth) continue;
+            const sibField = root.fieldAt(sibKey);
+            if (sibField.parent !== parent) continue;
+            if (tableCtx.pivotConfigs.has(sibKey)) continue; // Skip other pivots
+
+            siblingFields.push({
+              field: sibField,
+              startColumn: sibLayout.abs[0],
+              endColumn: sibLayout.abs[1],
+            });
+          }
+        }
+
+        // Sort siblings by column position
+        siblingFields.sort((a, b) => a.startColumn - b.startColumn);
+
+        // Calculate total columns for this level
+        const totalColumns =
+          Math.max(
+            ...Object.entries(tableCtx.layout.fieldHeaderRangeMap)
+              .filter(([, v]) => v.depth === pivotDepth)
+              .map(([, v]) => v.abs[1])
+          ) + 1;
+
+        result.push({
+          field: config.field,
+          config,
+          startColumn: fieldLayout.abs[0],
+          totalColumns,
+          siblingFields,
+        });
+      }
+    }
+    return result;
   });
 
   const fieldsToSize = createMemo(() => {
@@ -343,9 +485,8 @@ const MalloyTableRoot = (_props: {
         .forEach(([depth, size]) => {
           style[`--malloy-render--table-header-height-${depth}`] = `${size}px`;
           cumulativeDepth += size;
-          style[
-            `--malloy-render--table-header-cumulative-height-${depth}`
-          ] = `${cumulativeDepth}px`;
+          style[`--malloy-render--table-header-cumulative-height-${depth}`] =
+            `${cumulativeDepth}px`;
         });
 
       style['--total-header-size'] = tableCtx.layout.totalHeaderSize;
@@ -393,32 +534,12 @@ const MalloyTableRoot = (_props: {
   };
 
   /*
-    Detect pinned by checking if the body has scrolled content offscreen,
-    but the pinned content is still fully visible.
+    Detect pinned by checking if the table has been scrolled
   */
-  let bodyDetector: HTMLDivElement | undefined;
-  let pinnedDetector: HTMLDivElement | undefined;
-  const [bodyOffscreen, setBodyOffscreen] = createSignal(false);
-  const [pinnedOffscreen, setPinnedOffscreen] = createSignal(false);
-  const pinned = () => bodyOffscreen() && !pinnedOffscreen();
-  onMount(() => {
-    if (bodyDetector && pinnedDetector) {
-      const observer = new IntersectionObserver(
-        ([e]) => {
-          setBodyOffscreen(e.intersectionRatio < 1);
-        },
-        {threshold: [1]}
-      );
-      observer.observe(bodyDetector);
-
-      const observer2 = new IntersectionObserver(
-        ([e]) => {
-          setPinnedOffscreen(e.intersectionRatio < 1);
-        },
-        {threshold: [1]}
-      );
-      observer2.observe(pinnedDetector);
-    }
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const pinned = createMemo(() => {
+    const isPinned = scrollTop() > 0;
+    return isPinned;
   });
 
   const headerMeasureEls: HTMLDivElement[] = [];
@@ -471,15 +592,33 @@ const MalloyTableRoot = (_props: {
 
   let pinnedHeaderRow!: HTMLDivElement;
 
-  // Track scrolling state with 2s grace period
+  // Track scrolling state with grace period
   // Used to only clear column width states on resize events that aren't due to data virtualization on scroll
   let isScrolling = false;
-  const handleScroll = () => {
+  let scrollTimeout: ReturnType<typeof setTimeout> | undefined;
+  const handleScroll = (evt: Event) => {
+    const target = evt.target as HTMLElement;
+    const newScrollTop = target.scrollTop;
+
+    setScrollTop(newScrollTop);
     isScrolling = true;
-    setTimeout(() => {
+
+    if (scrollTimeout !== undefined) {
+      clearTimeout(scrollTimeout);
+    }
+
+    scrollTimeout = setTimeout(() => {
       isScrolling = false;
-    }, 2000);
+      scrollTimeout = undefined;
+    }, 500);
   };
+
+  // Cleanup scroll timeout on unmount
+  onCleanup(() => {
+    if (scrollTimeout !== undefined) {
+      clearTimeout(scrollTimeout);
+    }
+  });
 
   function updateColumnWidths() {
     const pinnedHeaders = pinnedHeaderRow.querySelectorAll(
@@ -490,8 +629,9 @@ const MalloyTableRoot = (_props: {
       const key = node.getAttribute('data-pinned-header')!;
       const value = node.clientWidth;
       const currWidth = tableCtx.store.columnWidths[key];
-      if (typeof currWidth === 'undefined' || value > currWidth)
+      if (typeof currWidth === 'undefined' || value > currWidth) {
         updates.push([key, value]);
+      }
     });
     if (updates.length > 0) {
       tableCtx.setStore(
@@ -507,11 +647,9 @@ const MalloyTableRoot = (_props: {
   onMount(() => {
     if (pinnedHeaderRow) {
       const resizeObserver = new ResizeObserver(() => {
-        // select all nodes with data-pinned-header attribute
-        if (isScrolling) {
-          // Measure while scrolling
-          updateColumnWidths();
-        }
+        // Always update column widths when headers resize
+        // The updateColumnWidths function already ensures we only expand, never shrink
+        updateColumnWidths();
       });
       resizeObserver.observe(pinnedHeaderRow);
       // Initial measurement
@@ -525,21 +663,45 @@ const MalloyTableRoot = (_props: {
   onMount(() => {
     if (tableCtx.root) {
       let priorWidth: number | null = null;
+      let lastClearTime = 0;
       const resizeObserver = new ResizeObserver(entries => {
         const [entry] = entries;
+        const newWidth = entry.contentRect.width;
+        const now = Date.now();
+        const timeSinceLastClear = now - lastClearTime;
+
         // Not scrolling and skip the initial measurement, it's handled by header row observer
-        if (!isScrolling && priorWidth !== null) {
-          if (priorWidth !== entry.contentRect.width) {
+        // Also add debounce to prevent clearing too frequently
+        if (!isScrolling && priorWidth !== null && timeSinceLastClear > 1000) {
+          if (priorWidth !== newWidth) {
             tableCtx.setStore(s => ({
               ...s,
               columnWidths: {},
             }));
+            lastClearTime = now;
           }
         }
-        priorWidth = entry.contentRect.width;
+        priorWidth = newWidth;
       });
       resizeObserver.observe(scrollEl);
     }
+  });
+
+  // Set up scroll event listener on the actual scroll element
+  onMount(() => {
+    // Wait for next tick to ensure scrollEl is set
+    requestAnimationFrame(() => {
+      if (scrollEl && props.scrollEl) {
+        // If scrollEl is provided externally, we need to listen to it
+        scrollEl.addEventListener('scroll', handleScroll);
+        // Also check initial scroll position
+        handleScroll({target: scrollEl} as unknown as Event);
+
+        onCleanup(() => {
+          scrollEl.removeEventListener('scroll', handleScroll);
+        });
+      }
+    });
   });
 
   const getPinnedHeaderRowStyle = () => ({
@@ -570,24 +732,15 @@ const MalloyTableRoot = (_props: {
         'root': tableCtx.root,
         'full-width': shouldFillWidth,
         'pinned': pinned(),
+        'external-scroll': !!props.scrollEl,
       }}
       part={tableCtx.root ? 'table-container' : ''}
       style={getContainerStyle()}
-      onScroll={handleScroll}
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
+      onScroll={props.scrollEl ? undefined : handleScroll}
       on:mouseover={handleTableMouseOver}
     >
       {/* pinned header */}
       <Show when={tableCtx.root}>
-        <div
-          ref={bodyDetector}
-          style="position: sticky; left: 0px; height: 0px; visibility: hidden;"
-        ></div>
-        <div
-          ref={pinnedDetector}
-          style="position: sticky; top: 0px; left: 0px; height: 0px; visibility: hidden;"
-        ></div>
         <div
           class="pinned-header-row"
           ref={pinnedHeaderRow}
@@ -606,6 +759,17 @@ const MalloyTableRoot = (_props: {
                   )}
                 </For>
               </div>
+            )}
+          </For>
+          {/* Pivot headers - rendered after regular headers */}
+          <For each={pivotFieldsWithLayout()}>
+            {pivotInfo => (
+              <PivotHeaders
+                pivotConfig={pivotInfo.config}
+                pivotStartColumn={pivotInfo.startColumn}
+                totalColumns={pivotInfo.totalColumns}
+                siblingFields={pivotInfo.siblingFields}
+              />
             )}
           </For>
         </div>
@@ -698,6 +862,31 @@ const MalloyTableRoot = (_props: {
   );
 };
 
+/**
+ * Builds pivot configurations for all pivot fields in the data.
+ */
+function buildPivotConfigs(
+  data: RecordOrRepeatedRecordCell
+): Map<string, PivotConfig> {
+  const configs = new Map<string, PivotConfig>();
+
+  for (const field of data.field.fields) {
+    if (shouldPivot(field) && field.isNest()) {
+      try {
+        const userDimensions = getUserDefinedDimensions(field);
+        const config = buildPivotConfig(field, data, userDimensions);
+        configs.set(field.key, config);
+      } catch (e) {
+        // Log error but don't fail rendering
+        // eslint-disable-next-line no-console
+        console.warn(`Failed to build pivot config for ${field.name}:`, e);
+      }
+    }
+  }
+
+  return configs;
+}
+
 const MalloyTable: Component<{
   data: RecordOrRepeatedRecordCell;
   rowLimit?: number;
@@ -706,8 +895,23 @@ const MalloyTable: Component<{
   shouldFillWidth?: boolean;
   currentRow?: number[];
 }> = props => {
+  // Check for transpose mode
+  if (shouldTranspose(props.data.field)) {
+    return <TransposeTable data={props.data} rowLimit={props.rowLimit} />;
+  }
+
   const hasTableCtx = !!useTableContext();
-  const tableCtx = createMemo<TableContext>(() => {
+
+  // Build pivot configs for pivot fields
+  const pivotConfigs = createMemo(() => {
+    if (hasTableCtx) {
+      // Inherit from parent context - don't rebuild
+      return useTableContext()!.pivotConfigs;
+    }
+    return buildPivotConfigs(props.data);
+  });
+
+  const tableCtx = createMemo<TableContextType>(() => {
     if (hasTableCtx) {
       const parentCtx = useTableContext()!;
       return {
@@ -719,21 +923,22 @@ const MalloyTable: Component<{
     }
 
     const [store, setStore] = createTableStore();
+    // Get base layout and adjust for pivot column expansion
+    const baseLayout = getTableLayout(props.data.field);
+    const configs = pivotConfigs();
+    const layout = adjustLayoutForPivots(baseLayout, configs);
+
     return {
       root: true,
-      layout: getTableLayout(props.data.field),
+      layout,
       store,
       setStore,
       headerSizeStore: createStore({}),
       currentRow: [],
       currentExplore: props.data.field.path,
+      pivotConfigs: configs,
     };
   });
-
-  if (tableCtx().root) {
-    const config = useConfig();
-    config.addCSSToShadowRoot(tableCss);
-  }
 
   const tableConfig = useConfig().tableConfig;
 
@@ -752,6 +957,8 @@ const MalloyTable: Component<{
           ? props.shouldFillWidth
           : tableConfig().shouldFillWidth,
     });
+
+  MalloyViz.addStylesheet(styles);
 
   return (
     <TableContext.Provider value={tableCtx()}>

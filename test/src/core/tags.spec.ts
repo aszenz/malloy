@@ -22,7 +22,8 @@
  */
 
 import {annotationToTag} from '@malloydata/malloy';
-import {TagDict, Tag} from '@malloydata/malloy-tag';
+import type {TagDict} from '@malloydata/malloy-tag';
+import {Tag} from '@malloydata/malloy-tag';
 import {runtimeFor} from '../runtimes';
 
 declare global {
@@ -159,6 +160,27 @@ describe('tags in results', () => {
     const tp = one.tagParse();
     expect(tp.log).toEqual([]);
     expect(tp.tag).tagsAre({sourceNote: {}, queryNote: {}});
+  });
+  test('field ref has tag through pipeline', async () => {
+    const loaded = runtime.loadQuery(`
+      run: duckdb.sql("select 1 as num") -> {
+        select:
+          # stage1Note
+          num
+      } -> {
+        select:
+          # stage2Note
+          num
+      }
+    `);
+    const result = await loaded.run();
+    const shape = result.resultExplore;
+    const num = shape.getFieldByName('num');
+    expect(num).toBeDefined();
+    const tp = num.tagParse();
+    expect(tp.log).toEqual([]);
+    // Stage 2 should have both its own annotation and the inherited one from stage 1
+    expect(tp.tag).tagsAre({stage1Note: {}, stage2Note: {}});
   });
   test('atomic field model scope tag', async () => {
     const loaded = runtime.loadQuery(
@@ -317,4 +339,37 @@ describe('tags in results', () => {
     const fromVal = nestedTags.tag.text('from');
     expect(fromVal).toEqual('notes');
   });
+  test('run: from turtle inherits can disable turtle tags', async () => {
+    const run1 = runtime.loadQuery(`
+      source: one is duckdb.sql("SELECT 1 as one") extend {
+        # blockNote b1
+        view:
+        # note n2
+        view1 is { select: * }
+      }
+      # -blockNote b3
+      run:
+        # -note n4
+        one -> view1
+    `);
+    const result = await run1.run();
+    const lineSrc = result.resultExplore.getTaglines().map(s => s.trim());
+    expect(lineSrc).toEqual([
+      '# blockNote b1',
+      '# note n2',
+      '# -blockNote b3',
+      '# -note n4',
+    ]);
+    const tags = result.resultExplore.tagParse().tag;
+    expect(tags.has('blockNote')).toBeFalsy();
+    expect(tags.has('note')).toBeFalsy();
+    expect(tags.has('b1')).toBeTruthy();
+    expect(tags.has('b3')).toBeTruthy();
+    expect(tags.has('n2')).toBeTruthy();
+    expect(tags.has('n4')).toBeTruthy();
+  });
+});
+
+afterAll(async () => {
+  await runtime.connection.close();
 });

@@ -21,7 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {StyleDefaults} from './data_styles';
+import type {StyleDefaults} from './data_styles';
 import {ContainerRenderer} from './container';
 import {HTMLTextRenderer} from './text';
 import {
@@ -30,7 +30,7 @@ import {
   yieldTask,
   formatTitle,
 } from './utils';
-import {Cell} from '../data_tree';
+import type {Cell} from '../data_tree';
 
 export class HTMLDashboardRenderer extends ContainerRenderer {
   protected childrenStyleDefaults: StyleDefaults = {
@@ -48,10 +48,10 @@ export class HTMLDashboardRenderer extends ContainerRenderer {
     const fields = table.field.fields;
 
     const dimensions = fields.filter(
-      field => field.isAtomic() && field.wasDimension()
+      field => field.isBasic() && field.wasDimension()
     );
     const measures = fields.filter(
-      field => !field.isAtomic() || field.wasCalculation()
+      field => !field.isBasic() || field.wasCalculation()
     );
 
     const body = this.document.createElement('div');
@@ -166,7 +166,7 @@ export class HTMLDashboardRenderer extends ContainerRenderer {
           'padding: 8px; vertical-align: top; width: 25px; cursor: pointer; position: absolute; top: 5px; right: 5px;';
         drillElement.onclick = () => {
           if (this.options.onDrill) {
-            const drillQuery = row.getDrillQuery();
+            const drillQuery = row.getDrillQueryMalloy();
             const drillFilters = row.getDrillExpressions();
             this.options.onDrill(drillQuery, drillIcon, drillFilters);
           }

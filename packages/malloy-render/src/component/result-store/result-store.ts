@@ -1,7 +1,7 @@
 import {createStore, produce, unwrap} from 'solid-js/store';
-import {DrillData} from '../types';
-import {Cell} from '../../data_tree';
-import {RenderMetadata} from '../render-result-metadata';
+import type {DrillData} from '../types';
+import type {Cell} from '../../data_tree';
+import type {RenderMetadata} from '../render-result-metadata';
 
 interface BrushDataBase {
   fieldRefId: string;
@@ -145,7 +145,9 @@ export async function copyExplorePathQueryToClipboard({
 
   const whereClause = expressions.join(',\n');
 
-  const query = data.getDrillQuery();
+  const stableDrillClauses = data.getStableDrillClauses();
+  const stableQuery = data.getStableDrillQuery();
+  const query = data.getDrillQueryMalloy();
 
   const drillData: DrillData = {
     dimensionFilters: drillEntries,
@@ -160,6 +162,8 @@ export async function copyExplorePathQueryToClipboard({
     },
     query,
     whereClause,
+    stableQuery,
+    stableDrillClauses,
   };
   if (onDrill) onDrill(drillData);
   else await drillData.copyQueryToClipboard();

@@ -21,20 +21,19 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {RunSQLOptions} from './run_sql_options';
-import {
+import type {RunSQLOptions} from './run_sql_options';
+import type {
   DocumentCompletion as DocumentCompletionDefinition,
   DocumentSymbol as DocumentSymbolDefinition,
   LogMessage,
-  MalloyTranslator,
 } from './lang';
-import {DocumentHelpContext} from './lang/parse-tree-walkers/document-help-context-walker';
-import {
+import {MalloyTranslator} from './lang';
+import type {DocumentHelpContext} from './lang/parse-tree-walkers/document-help-context-walker';
+import type {
   CompiledQuery,
   DocumentLocation,
   DocumentReference,
   BooleanFieldDef,
-  fieldIsIntrinsic,
   JSONFieldDef,
   NumberFieldDef,
   StringFieldDef,
@@ -45,13 +44,11 @@ import {
   NamedQuery,
   QueryData,
   QueryDataRow,
-  QueryModel,
   QueryResult,
   SearchIndexResult,
   SearchValueMapResult,
   StructDef,
   TurtleDef,
-  expressionIsCalculation,
   NativeUnsupportedFieldDef,
   QueryRunStats,
   ImportLocation,
@@ -61,15 +58,29 @@ import {
   SQLSourceDef,
   AtomicFieldDef,
   DateFieldDef,
-  TimestampFieldDef,
-  isAtomicFieldType,
+  ATimestampFieldDef,
   SourceDef,
-  isSourceDef,
   QueryToMaterialize,
-  isJoined,
   DependencyTree,
+  Argument,
+  QuerySourceDef,
+  TableSourceDef,
+  SourceComponentInfo,
+  FieldDef,
+  AtomicTypeDef,
 } from './model';
 import {
+  fieldIsIntrinsic,
+  QueryModel,
+  expressionIsCalculation,
+  isAtomicFieldType,
+  isSourceDef,
+  isJoined,
+  isRecordOrRepeatedRecord,
+  isBasicArray,
+  isRepeatedRecord,
+} from './model';
+import type {
   EventStream,
   InvalidationKey,
   ModelString,
@@ -78,26 +89,32 @@ import {
   QueryURL,
   URLReader,
 } from './runtime_types';
-import {
+import type {
   Connection,
   FetchSchemaOptions,
   InfoConnection,
   LookupConnection,
 } from './connection/types';
-import {DateTime} from 'luxon';
-import {Tag} from '@malloydata/malloy-tag';
-import {Dialect, getDialect} from './dialect';
-import {PathInfo} from './lang/parse-tree-walkers/find-table-path-walker';
+import type {Tag} from '@malloydata/malloy-tag';
+import type {Dialect} from './dialect';
+import {getDialect} from './dialect';
+import type {PathInfo} from './lang/parse-tree-walkers/find-table-path-walker';
 import {MALLOY_VERSION} from './version';
 import {v5 as uuidv5} from 'uuid';
+import type {MalloyTagParse, TagParseSpec} from './annotation';
 import {
   addModelScope,
   annotationToTag,
   annotationToTaglines,
-  MalloyTagParse,
-  TagParseSpec,
 } from './annotation';
 import {sqlKey} from './model/sql_block';
+import {locationContainsPosition} from './lang/utils';
+import {ReferenceList} from './lang/reference-list';
+import {
+  rowDataToNumber,
+  rowDataToSerializedBigint,
+  rowDataToDate,
+} from './api/row_data_utils';
 
 export interface Taggable {
   tagParse: (spec?: TagParseSpec) => MalloyTagParse;
@@ -115,6 +132,14 @@ export interface Loggable {
   error: (message?: any, ...optionalParams: any[]) => void;
 }
 
+type ComponentSourceDef = TableSourceDef | SQLSourceDef | QuerySourceDef;
+function isSourceComponent(source: StructDef): source is ComponentSourceDef {
+  return (
+    source.type === 'table' ||
+    source.type === 'sql_select' ||
+    source.type === 'query_source'
+  );
+}
 const MALLOY_INTERNAL_URL = 'internal://internal.malloy';
 
 export interface ParseOptions {
@@ -317,7 +342,6 @@ export class Malloy {
           cached.modelDef,
           [], // TODO when using a model from cache, should we also store the problems??
           [url.toString(), ...flatDeps(cached.modelDef.dependencies)]
-          // TODO maybe implement referenceAt and importAt by re-translating the model?
         );
       }
     }
@@ -362,14 +386,10 @@ export class Malloy {
               invalidationKeys,
             });
           }
-          return new Model(
-            result.modelDef,
-            result.problems || [],
-            [...(model?.fromSources ?? []), ...(result.fromSources ?? [])],
-            (position: ModelDocumentPosition) =>
-              translator.referenceAt(position),
-            (position: ModelDocumentPosition) => translator.importAt(position)
-          );
+          return new Model(result.modelDef, result.problems || [], [
+            ...(model?.fromSources ?? []),
+            ...(result.fromSources ?? []),
+          ]);
         } else if (noThrowOnError) {
           const emptyModel = {
             name: 'modelDidNotCompile',
@@ -379,14 +399,10 @@ export class Malloy {
             queryList: [],
           };
           const modelFromCompile = model?._modelDef || emptyModel;
-          return new Model(
-            modelFromCompile,
-            result.problems || [],
-            [...(model?.fromSources ?? []), ...(result.fromSources ?? [])],
-            (position: ModelDocumentPosition) =>
-              translator.referenceAt(position),
-            (position: ModelDocumentPosition) => translator.importAt(position)
-          );
+          return new Model(modelFromCompile, result.problems || [], [
+            ...(model?.fromSources ?? []),
+            ...(result.fromSources ?? []),
+          ]);
         } else {
           const errors = result.problems || [];
           const errText = translator.prettyErrors();
@@ -777,24 +793,17 @@ export class MalloyError extends Error {
  * A compiled Malloy document.
  */
 export class Model implements Taggable {
-  _referenceAt: (
-    location: ModelDocumentPosition
-  ) => DocumentReference | undefined;
-  _importAt: (location: ModelDocumentPosition) => ImportLocation | undefined;
+  private readonly references: ReferenceList;
 
   constructor(
     private modelDef: ModelDef,
     readonly problems: LogMessage[],
-    readonly fromSources: string[],
-    referenceAt: (
-      location: ModelDocumentPosition
-    ) => DocumentReference | undefined = () => undefined,
-    importAt: (
-      location: ModelDocumentPosition
-    ) => ImportLocation | undefined = () => undefined
+    readonly fromSources: string[]
   ) {
-    this._referenceAt = referenceAt;
-    this._importAt = importAt;
+    this.references = new ReferenceList(
+      fromSources[0] ?? '',
+      modelDef.references ?? []
+    );
   }
 
   tagParse(spec?: TagParseSpec): MalloyTagParse {
@@ -815,7 +824,7 @@ export class Model implements Taggable {
   public getReference(
     position: ModelDocumentPosition
   ): DocumentReference | undefined {
-    return this._referenceAt(position);
+    return this.references.find(position);
   }
 
   /**
@@ -828,7 +837,9 @@ export class Model implements Taggable {
   public getImport(
     position: ModelDocumentPosition
   ): ImportLocation | undefined {
-    return this._importAt(position);
+    return this.modelDef.imports?.find(i =>
+      locationContainsPosition(i.location, position)
+    );
   }
 
   /**
@@ -898,7 +909,7 @@ export class Model implements Taggable {
    */
   public getExploreByName(name: string): Explore {
     const struct = this.modelDef.contents[name];
-    if (isSourceDef(struct)) {
+    if (struct && isSourceDef(struct)) {
       return new Explore(struct);
     }
     throw new Error("'name' is not an explore");
@@ -1389,8 +1400,20 @@ export class PreparedResult implements Taggable {
     return this.inner.sourceExplore;
   }
 
+  public get _sourceArguments(): Record<string, Argument> | undefined {
+    return this.inner.sourceArguments;
+  }
+
   public get _sourceFilters(): FilterCondition[] {
     return this.inner.sourceFilters || [];
+  }
+
+  /**
+   * @return Whether this result has a schema. DDL statements (INSTALL, LOAD,
+   * CREATE SECRET, etc.) do not return a schema.
+   */
+  public get hasSchema(): boolean {
+    return this.inner.structs.length > 0;
   }
 }
 
@@ -1652,15 +1675,17 @@ export class Explore extends Entity implements Taggable {
         `Cannot get query by name from a struct of type ${this.structDef.type}`
       );
     }
+    const view = structRef.fields.find(f => (f.as ?? f.name) === name);
+    if (view === undefined) {
+      throw new Error(`No such view named \`${name}\``);
+    }
+    if (view.type !== 'turtle') {
+      throw new Error(`\`${name}\` is not a view`);
+    }
     const internalQuery: InternalQuery = {
       type: 'query',
       structRef,
-      pipeline: [
-        {
-          type: 'reduce',
-          queryFields: [{type: 'fieldref', path: [name]}],
-        },
-      ],
+      pipeline: view.pipeline,
     };
     return new PreparedQuery(internalQuery, this.modelDef, [], name);
   }
@@ -1721,6 +1746,8 @@ export class Explore extends Entity implements Taggable {
               }
               return [name, new DateField(fieldDef, this, sourceField)];
             } else if (fieldDef.type === 'timestamp') {
+              return [name, new TimestampField(fieldDef, this, sourceField)];
+            } else if (fieldDef.type === 'timestamptz') {
               return [name, new TimestampField(fieldDef, this, sourceField)];
             } else if (fieldDef.type === 'boolean') {
               return [name, new BooleanField(fieldDef, this, sourceField)];
@@ -1856,6 +1883,102 @@ export class Explore extends Entity implements Taggable {
   public get location(): DocumentLocation | undefined {
     return this.structDef.location;
   }
+
+  private collectSourceComponents(structDef: StructDef): SourceComponentInfo[] {
+    const sources: SourceComponentInfo[] = [];
+
+    if (structDef.type === 'composite') {
+      for (const source of structDef.sources) {
+        sources.push(...this.collectSourceComponents(source));
+      }
+      return sources;
+    }
+    if (isSourceComponent(structDef)) {
+      if (structDef.type === 'table') {
+        // Generate componentID based on connection and table name
+
+        sources.push({
+          type: 'table',
+          tableName: structDef.tablePath,
+          componentID: `${structDef.connection}:${structDef.tablePath}`,
+          sourceID: `${structDef.connection}:${structDef.tablePath}`,
+        });
+      } else if (structDef.type === 'sql_select') {
+        sources.push({
+          type: 'sql',
+          selectStatement: structDef.selectStr,
+          componentID: `${structDef.connection}:${structDef.selectStr}`,
+          sourceID: `${structDef.connection}:${structDef.selectStr}`,
+        });
+      } else if (structDef.type === 'query_source') {
+        // For QuerySourceDef, we need to extract the SQL from the query
+        // We need to create a PreparedQuery from the query, then get a PreparedResult
+        // to access the SQL
+        let sql: string;
+        try {
+          // Create a PreparedQuery from the query in the QuerySourceDef
+          const preparedQuery = new PreparedQuery(
+            structDef.query,
+            this.modelDef,
+            []
+          );
+
+          // Get the PreparedResult which contains the SQL
+          const preparedResult = preparedQuery.getPreparedResult();
+
+          // Extract the SQL
+          sql = preparedResult.sql;
+        } catch (error) {
+          // If we can't compile the query, use a placeholder
+          sql = `-- Could not compile SQL for query ${
+            structDef.query.name || 'unnamed query'
+          }: ${error instanceof Error ? error.message : String(error)}`;
+        }
+
+        // Generate componentID based on connection and SQL
+        const componentID = `${structDef.connection}:${sql}`;
+
+        sources.push({
+          type: 'sql',
+          selectStatement: sql,
+          componentID: componentID,
+          sourceID: componentID,
+        });
+      }
+    } else {
+      return [];
+    }
+
+    // Process all fields to find joins
+    for (const field of structDef.fields) {
+      if (isJoined(field)) {
+        sources.push(...this.collectSourceComponents(field));
+      }
+    }
+    return sources;
+  }
+
+  /**
+   * THIS IS A HIGHLY EXPERIMENTAL API AND MAY VANISH OR CHANGE WITHOUT NOTICE
+   */
+  public getSourceComponents(): SourceComponentInfo[] {
+    const uniqueSources: Record<string, SourceComponentInfo> = {};
+    if (isSourceDef(this.structDef)) {
+      const allSources = this.collectSourceComponents(this.structDef);
+
+      // Deduplicate sources using componentID as the key
+      for (const source of allSources) {
+        if (source.componentID) {
+          uniqueSources[source.componentID] = source;
+        } else if (source.sourceID) {
+          uniqueSources[source.sourceID] = source;
+        }
+      }
+    }
+
+    // Return the deduplicated sources as an array
+    return Object.values(uniqueSources);
+  }
 }
 
 export enum AtomicFieldType {
@@ -1864,6 +1987,7 @@ export enum AtomicFieldType {
   Boolean = 'boolean',
   Date = 'date',
   Timestamp = 'timestamp',
+  Timestamptz = 'timestamptz',
   Json = 'json',
   NativeUnsupported = 'sql native',
   Error = 'error',
@@ -1893,6 +2017,8 @@ export class AtomicField extends Entity implements Taggable {
         return AtomicFieldType.Date;
       case 'timestamp':
         return AtomicFieldType.Timestamp;
+      case 'timestamptz':
+        return AtomicFieldType.Timestamptz;
       case 'number':
         return AtomicFieldType.Number;
       case 'json':
@@ -2082,9 +2208,9 @@ export class DateField extends AtomicField {
 }
 
 export class TimestampField extends AtomicField {
-  private fieldTimestampDef: TimestampFieldDef;
+  private fieldTimestampDef: ATimestampFieldDef;
   constructor(
-    fieldTimestampDef: TimestampFieldDef,
+    fieldTimestampDef: ATimestampFieldDef,
     parent: Explore,
     source?: AtomicField
   ) {
@@ -2308,6 +2434,15 @@ export class ExploreField extends Explore {
   public get sourceClasses(): string[] {
     const sourceField = this.structDef.name || this.structDef.as;
     return sourceField ? [sourceField] : [];
+  }
+
+  public get queryTimezone(): string | undefined {
+    // For ExploreField, check the structDef directly first
+    if (isRecordOrRepeatedRecord(this._structDef)) {
+      return this._structDef.queryTimezone;
+    }
+    // Fall back to the parent implementation
+    return super.queryTimezone;
   }
 }
 
@@ -2867,7 +3002,7 @@ export class ModelMaterializer extends FluentState<Model> {
           group_by: fieldName
           aggregate: cardinality is count(fieldValue)
           nest: values is {
-            select: fieldValue, weight
+            group_by: fieldValue, weight
             order_by: weight desc
             limit: ${limit}
           }
@@ -2877,7 +3012,19 @@ export class ModelMaterializer extends FluentState<Model> {
     const result = await this.loadQuery(searchMapMalloy, options).run({
       rowLimit: 1000,
     });
-    return result._queryResult.result as unknown as SearchValueMapResult[];
+    const rawResult = result._queryResult.result as unknown as {
+      fieldName: string;
+      cardinality: unknown;
+      values: {fieldValue: string; weight: unknown}[];
+    }[];
+    return rawResult.map(row => ({
+      ...row,
+      cardinality: rowDataToNumber(row.cardinality),
+      values: row.values.map(v => ({
+        ...v,
+        weight: rowDataToNumber(v.weight),
+      })),
+    }));
   }
 
   /**
@@ -3252,7 +3399,20 @@ export class Result extends PreparedResult {
   }
 
   public toJSON(): ResultJSON {
-    return {queryResult: this.inner, modelDef: this._modelDef};
+    // DDL statements (INSTALL, LOAD, CREATE SECRET, etc.) don't have a schema,
+    // so we can't call this.data.toJSON() which requires resultExplore.
+    if (!this.hasSchema) {
+      return {
+        queryResult: this.inner,
+        modelDef: this._modelDef,
+      };
+    }
+    // The result rows are converted to JSON separately because they
+    // may contain un-serializable data types.
+    return {
+      queryResult: {...this.inner, result: this.data.toJSON()},
+      modelDef: this._modelDef,
+    };
   }
 
   public static fromJSON({queryResult, modelDef}: ResultJSON): Result {
@@ -3564,12 +3724,12 @@ class DataNumber extends ScalarData<number> {
   protected _field: NumberField;
 
   constructor(
-    value: number,
+    value: unknown,
     field: NumberField,
     parent: DataArrayOrRecord | undefined,
     parentRecord: DataRecord | undefined
   ) {
-    super(value, field, parent, parentRecord);
+    super(rowDataToNumber(value), field, parent, parentRecord);
     this._field = field;
   }
 
@@ -3593,35 +3753,6 @@ class DataNumber extends ScalarData<number> {
   }
 }
 
-function valueToDate(value: Date): Date {
-  // TODO properly map the data from BQ/Postgres types
-  if (value instanceof Date) {
-    return value;
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const valAsAny = value as any;
-  if (valAsAny.constructor.name === 'Date') {
-    // For some reason duckdb TSTZ values come back as objects which do not
-    // pass "instance of" but do seem date like.
-    return new Date(value as Date);
-  } else if (typeof value === 'number') {
-    return new Date(value);
-  } else if (typeof value !== 'string') {
-    return new Date((value as unknown as {value: string}).value);
-  } else {
-    // Postgres timestamps end up here, and ideally we would know the system
-    // timezone of the postgres instance to correctly create a Date() object
-    // which represents the same instant in time, but we don't have the data
-    // flow to implement that. This may be a problem at some future day,
-    // so here is a comment, for that day.
-    let parsed = DateTime.fromISO(value, {zone: 'UTC'});
-    if (!parsed.isValid) {
-      parsed = DateTime.fromSQL(value, {zone: 'UTC'});
-    }
-    return parsed.toJSDate();
-  }
-}
-
 class DataTimestamp extends ScalarData<Date> {
   protected _field: TimestampField;
 
@@ -3636,7 +3767,7 @@ class DataTimestamp extends ScalarData<Date> {
   }
 
   public get value(): Date {
-    return valueToDate(this._value);
+    return rowDataToDate(this._value);
   }
 
   get field(): TimestampField {
@@ -3672,7 +3803,7 @@ class DataDate extends ScalarData<Date> {
   }
 
   public get value(): Date {
-    return valueToDate(this._value);
+    return rowDataToDate(this._value);
   }
 
   get field(): DateField {
@@ -3722,6 +3853,232 @@ class DataNull extends Data<null> {
   }
 }
 
+/**
+ * Normalizers for converting raw row data values to specific output formats.
+ */
+interface DataNormalizers {
+  number: (value: unknown) => number;
+  bigint: (value: unknown) => number | bigint | string;
+  date: (value: unknown) => Date | string;
+}
+
+/**
+ * Safe bigint conversion - handles floats that are incorrectly typed as bigint
+ * (e.g., avg() results which should be float but Malloy marks as bigint).
+ */
+function safeRowDataToBigint(value: unknown): bigint | number {
+  const strValue = rowDataToSerializedBigint(value);
+  if (
+    strValue.includes('.') ||
+    strValue.includes('e') ||
+    strValue.includes('E')
+  ) {
+    return rowDataToNumber(value);
+  }
+  try {
+    return BigInt(strValue);
+  } catch {
+    return rowDataToNumber(value);
+  }
+}
+
+/**
+ * Safe bigint serialization - returns number for floats that should stay as numbers.
+ */
+function safeRowDataToSerializedBigint(value: unknown): string | number {
+  const strValue = rowDataToSerializedBigint(value);
+  if (
+    strValue.includes('.') ||
+    strValue.includes('e') ||
+    strValue.includes('E')
+  ) {
+    return rowDataToNumber(value);
+  }
+  return strValue;
+}
+
+/**
+ * Normalizers for toObject() - returns JS native types (number | bigint, Date)
+ */
+const OBJECT_NORMALIZERS: DataNormalizers = {
+  number: rowDataToNumber,
+  bigint: safeRowDataToBigint,
+  date: rowDataToDate,
+};
+
+/**
+ * Normalizers for toJSON() - returns JSON-safe types (number | string, ISO strings)
+ */
+const JSON_NORMALIZERS: DataNormalizers = {
+  number: rowDataToNumber,
+  bigint: safeRowDataToSerializedBigint,
+  date: (value: unknown) => rowDataToDate(value).toISOString(),
+};
+
+/**
+ * Walk a QueryData array and normalize values according to the given normalizers.
+ */
+function walkQueryData(
+  data: QueryData,
+  structDef: StructDef,
+  normalizers: DataNormalizers
+): QueryData {
+  return data.map(row => walkQueryDataRow(row, structDef, normalizers));
+}
+
+/**
+ * Walk a QueryDataRow and normalize values according to the given normalizers.
+ */
+function walkQueryDataRow(
+  row: QueryDataRow,
+  structDef: StructDef,
+  normalizers: DataNormalizers
+): QueryDataRow {
+  const result: QueryDataRow = {};
+  for (const fieldDef of structDef.fields) {
+    const fieldName = fieldDef.as ?? fieldDef.name;
+    const value = row[fieldName];
+    result[fieldName] = walkValue(value, fieldDef, normalizers);
+  }
+  return result;
+}
+
+/**
+ * Normalize a single value based on its field definition.
+ */
+function walkValue(
+  value: QueryValue,
+  fieldDef: FieldDef,
+  normalizers: DataNormalizers
+): QueryValue {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  // Handle scalar types
+  if (fieldDef.type === 'number') {
+    const numberDef = fieldDef as NumberFieldDef;
+    if (numberDef.numberType === 'bigint') {
+      return normalizers.bigint(value);
+    }
+    return normalizers.number(value);
+  }
+
+  if (
+    fieldDef.type === 'date' ||
+    fieldDef.type === 'timestamp' ||
+    fieldDef.type === 'timestamptz'
+  ) {
+    return normalizers.date(value);
+  }
+
+  if (
+    fieldDef.type === 'string' ||
+    fieldDef.type === 'boolean' ||
+    fieldDef.type === 'json' ||
+    fieldDef.type === 'sql native'
+  ) {
+    // Pass through as-is (or with minimal conversion for booleans from numbers)
+    if (fieldDef.type === 'boolean' && typeof value === 'number') {
+      return value !== 0;
+    }
+    return value;
+  }
+
+  // Handle arrays
+  if (fieldDef.type === 'array') {
+    if (!Array.isArray(value)) {
+      return value; // Unexpected, but don't crash
+    }
+
+    if (isRepeatedRecord(fieldDef)) {
+      // Array of records - recurse into each record
+      return value.map(item =>
+        walkQueryDataRow(
+          item as QueryDataRow,
+          fieldDef as StructDef,
+          normalizers
+        )
+      );
+    } else if (isBasicArray(fieldDef)) {
+      // Scalar array - normalize each element based on elementTypeDef
+      // Cast needed because QueryValue type doesn't cleanly express scalar arrays
+      const elementType = fieldDef.elementTypeDef as AtomicTypeDef;
+      return value.map(item =>
+        walkScalarValue(item, elementType, normalizers)
+      ) as QueryValue;
+    }
+  }
+
+  // Handle records (non-array)
+  if (fieldDef.type === 'record') {
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      return walkQueryDataRow(
+        value as QueryDataRow,
+        fieldDef as StructDef,
+        normalizers
+      );
+    }
+  }
+
+  // Fallback - pass through
+  return value;
+}
+
+/**
+ * Normalize a scalar value (not in a row context, e.g., elements of a scalar array).
+ */
+function walkScalarValue(
+  value: unknown,
+  typeDef: AtomicTypeDef,
+  normalizers: DataNormalizers
+): QueryValue {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  if (typeDef.type === 'number') {
+    const numberDef = typeDef as {type: 'number'; numberType?: string};
+    if (numberDef.numberType === 'bigint') {
+      return normalizers.bigint(value);
+    }
+    return normalizers.number(value);
+  }
+
+  if (
+    typeDef.type === 'date' ||
+    typeDef.type === 'timestamp' ||
+    typeDef.type === 'timestamptz'
+  ) {
+    return normalizers.date(value);
+  }
+
+  if (typeDef.type === 'boolean' && typeof value === 'number') {
+    return value !== 0;
+  }
+
+  // Handle nested arrays (array of arrays)
+  if (typeDef.type === 'array' && Array.isArray(value)) {
+    if (isBasicArray(typeDef)) {
+      const elementType = typeDef.elementTypeDef as AtomicTypeDef;
+      return value.map(item =>
+        walkScalarValue(item, elementType, normalizers)
+      ) as QueryValue;
+    } else if (isRepeatedRecord(typeDef)) {
+      return value.map(item =>
+        walkQueryDataRow(
+          item as QueryDataRow,
+          typeDef as StructDef,
+          normalizers
+        )
+      ) as QueryValue;
+    }
+  }
+
+  // Pass through other types
+  return value as QueryValue;
+}
+
 export class DataArray extends Data<QueryData> implements Iterable<DataRecord> {
   private queryData: QueryData;
   protected _field: Explore;
@@ -3746,10 +4103,36 @@ export class DataArray extends Data<QueryData> implements Iterable<DataRecord> {
   }
 
   /**
-   * @return The raw object form of the data.
+   * @return The raw query data as returned by the database driver.
+   * Values may be in various formats depending on the driver (wrapper objects, strings, etc.).
+   * Use this for passing to mapData() which handles normalization itself.
+   */
+  public get rawData(): QueryData {
+    return this.queryData;
+  }
+
+  /**
+   * @return Normalized data with JS native types (number | bigint, Date).
+   * Use this for CSV output, tests, and general programmatic access.
    */
   public toObject(): QueryData {
-    return this.queryData;
+    return walkQueryData(
+      this.queryData,
+      this._field.structDef,
+      OBJECT_NORMALIZERS
+    );
+  }
+
+  /**
+   * @return Normalized data with JSON-safe types (numbers as number | string, dates as ISO strings).
+   * Use this for JSON serialization.
+   */
+  public toJSON(): QueryData {
+    return walkQueryData(
+      this.queryData,
+      this._field.structDef,
+      JSON_NORMALIZERS
+    );
   }
 
   path(...path: (number | string)[]): DataColumn {
@@ -3769,13 +4152,6 @@ export class DataArray extends Data<QueryData> implements Iterable<DataRecord> {
       this.rowCache.set(index, record);
     }
     return record;
-    return new DataRecord(
-      this.queryData[index],
-      index,
-      this.field,
-      this,
-      this.parentRecord
-    );
   }
 
   get rowCount(): number {
@@ -3838,8 +4214,28 @@ export class DataRecord extends Data<{[fieldName: string]: DataColumn}> {
     this.index = index;
   }
 
+  /**
+   * @return Normalized data with JS native types (number | bigint, Date).
+   * Use this for CSV output, tests, and general programmatic access.
+   */
   toObject(): QueryDataRow {
-    return this.queryDataRow;
+    return walkQueryDataRow(
+      this.queryDataRow,
+      this._field.structDef,
+      OBJECT_NORMALIZERS
+    );
+  }
+
+  /**
+   * @return Normalized data with JSON-safe types (numbers as number | string, dates as ISO strings).
+   * Use this for JSON serialization.
+   */
+  toJSON(): QueryDataRow {
+    return walkQueryDataRow(
+      this.queryDataRow,
+      this._field.structDef,
+      JSON_NORMALIZERS
+    );
   }
 
   path(...path: (number | string)[]): DataColumn {
@@ -3943,7 +4339,8 @@ export class JSONWriter extends DataWriter {
       if (row.index !== undefined && row.index > 0) {
         this.stream.write(',\n');
       }
-      const json = JSON.stringify(row.toObject(), null, 2);
+      // toJSON() returns JSON-safe values: bigints as strings, dates as ISO strings
+      const json = JSON.stringify(row.toJSON(), null, 2);
       const jsonLines = json.split('\n');
       for (let i = 0; i < jsonLines.length; i++) {
         const line = jsonLines[i];
@@ -4013,6 +4410,9 @@ export class CSVWriter extends DataWriter {
       return value.toISOString();
     } else if (typeof value === 'boolean' || typeof value === 'number') {
       return JSON.stringify(value);
+    } else if (typeof value === 'bigint') {
+      // Bigints from toObject() - write as unquoted number string
+      return value.toString();
     } else {
       return `${value}`;
     }

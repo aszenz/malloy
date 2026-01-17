@@ -21,18 +21,18 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {
+import type {
   CodePointCharStream,
   CommonTokenStream,
   ParserRuleContext,
   Token,
 } from 'antlr4ts';
-import {
+import type {
   DocumentLocation,
   DocumentPosition,
   DocumentRange,
 } from '../model/malloy_types';
-import {ParseTree} from 'antlr4ts/tree';
+import type {ParseTree} from 'antlr4ts/tree';
 
 export function locationContainsPosition(
   location: DocumentLocation,
@@ -142,6 +142,19 @@ export function getSourceInfo(code: string): SourceInfo {
     }
   }
   return info;
+}
+
+/**
+ * Rewrites text that is going to be presented to end users to avoid
+ * using terminology that is deprecated or changed.
+ *
+ * @param text raw text that is being used internally in Malloy
+ */
+export function modernizeTermsForUserText(text: string): string {
+  if (text === 'project') {
+    return 'select';
+  }
+  return text;
 }
 
 export interface ParseInfo {

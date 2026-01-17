@@ -21,12 +21,12 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {StyleDefaults} from './data_styles';
+import type {StyleDefaults} from './data_styles';
 import {ContainerRenderer} from './container';
 import {HTMLNumberRenderer} from './number';
 import {createDrillIcon, formatTitle, yieldTask} from './utils';
-import {ChildRenderers, Renderer} from './renderer';
-import {
+import type {ChildRenderers, Renderer} from './renderer';
+import type {
   Cell,
   Field,
   RecordCell,
@@ -46,7 +46,7 @@ class PivotedField {
   ) {
     this.key = JSON.stringify({
       parentField: this.parentField.name,
-      values: this.values.map(v => (v.field.isAtomic() ? String(v.value) : '')),
+      values: this.values.map(v => (v.field.isBasic() ? String(v.value) : '')),
     });
     this.fieldValueMap = new Map();
     for (const value of this.values) {
@@ -199,8 +199,8 @@ export class HTMLTableRenderer extends ContainerRenderer {
               const aValue = a.fieldValueMap.get(d.field.name);
               const bValue = b.fieldValueMap.get(d.field.name);
               if (
-                aValue?.field.isAtomic() &&
-                bValue?.field.isAtomic() &&
+                aValue?.field.isBasic() &&
+                bValue?.field.isBasic() &&
                 typeof aValue === typeof bValue
               ) {
                 if (aValue.isNull()) {
@@ -430,7 +430,7 @@ export class HTMLTableRenderer extends ContainerRenderer {
         `;
         drillCell.onclick = () => {
           if (this.options.onDrill) {
-            const drillQuery = row.getDrillQuery();
+            const drillQuery = row.getDrillQueryMalloy();
             const drillFilters = row.getDrillExpressions();
             this.options.onDrill(drillQuery, drillIcon, drillFilters);
           }
@@ -502,7 +502,7 @@ export class HTMLTableRenderer extends ContainerRenderer {
       }
     } else {
       dimensions = table.field.fieldsWithOrder.filter(
-        f => f.field.isAtomic() && f.field.wasDimension()
+        f => f.field.isBasic() && f.field.wasDimension()
       );
     }
 

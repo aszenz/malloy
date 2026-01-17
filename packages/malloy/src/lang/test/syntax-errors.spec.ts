@@ -17,6 +17,15 @@ import './parse-expects';
  * for a good reason.
  */
 describe('custom error messages', () => {
+  test('mis-spelled keyword in top-level', () => {
+    expect(
+      'sourc: aplus is a extend { dimension: one_more is ai + 1 }'
+    ).toLogAtLeast(
+      errorMessage(
+        "Expected a statement, 'sourc:' is not a keyword. Did you mean 'source:'?"
+      )
+    );
+  });
   describe('source', () => {
     test('missing alias', () => {
       expect('source: x extend { }').toLogAtLeast(
@@ -58,9 +67,36 @@ describe('custom error messages', () => {
           primary_key: id
       `).toLogAtLeast(errorMessage("missing '{' at 'primary_key:'"));
     });
+
+    test('use of the distinct keyword in a count', () => {
+      expect(
+        'source: x is a extend { measure: ai_count is count(distinct ai) }'
+      ).toLogAtLeast(
+        errorMessage(
+          '`count(distinct expression)` deprecated, use `count(expression)` instead.'
+        )
+      );
+    });
+
+    test('mistakenly specifying a type instead of a value', () => {
+      expect('source: x is a extend { dimension: s is string }').toLogAtLeast(
+        errorMessage(
+          "Unexpected type 'string' in dimension definition. Expected an expression or field reference."
+        )
+      );
+    });
   });
 
   describe('exploreProperties', () => {
+    test('mis-spelled keyword in extends block', () => {
+      expect(
+        'source: aplus is a extend { dinemsion: one_more is ai + 1 }'
+      ).toLogAtLeast(
+        errorMessage(
+          "Expected a source statement, 'dinemsion:' is not a keyword. Did you mean 'dimension:'?"
+        )
+      );
+    });
     test('misspelled "join"', () => {
       expect(`source: x is a extend {
         join: data is y on dataId = data.id
@@ -112,6 +148,16 @@ describe('custom error messages', () => {
         errorMessage("extraneous input '{' expecting {BQ_STRING, IDENTIFIER}")
       );
     });
+
+    test('use of as in dimension', () => {
+      expect(`source: x is a extend {
+        dimension: ai as dimension_name
+      }`).toLogAtLeast(
+        errorMessage(
+          "Unsupported keyword 'as'. Use 'is' to name something (ex: `dimension: name is expression`)"
+        )
+      );
+    });
   });
 
   describe('view', () => {
@@ -151,6 +197,19 @@ describe('custom error messages', () => {
       `).toLogAtLeast(
         errorMessage(
           "'aggregate:' entries must include a name (ex: `some_name is count()`)"
+        )
+      );
+    });
+
+    test('incorrect use of undefined function in unnamed aggregate', () => {
+      expect(`
+        source: x is a extend {
+          view: t is {
+            aggregate: pct_of_total(time)
+          }
+      }`).toLogAtLeast(
+        errorMessage(
+          "Unknown function 'pct_of_total'. You can find available functions here: https://docs.malloydata.dev/documentation/language/functions"
         )
       );
     });
@@ -205,6 +264,14 @@ describe('custom error messages', () => {
         errorMessage("Expected ':' following 'order_by'")
       );
     });
+
+    test('mis-spelled keyword in query', () => {
+      expect('run: a -> { groop_by: astr }').toLog(
+        errorMessage(
+          "Expected a query statement, 'groop_by:' is not a keyword. Did you mean 'group_by:'?"
+        )
+      );
+    });
   });
 
   describe('run', () => {
@@ -224,6 +291,52 @@ describe('custom error messages', () => {
       expect(`
           run: x -> {
         `).toLogAtLeast(errorMessage("Missing '}' at '<EOF>'"));
+    });
+
+    test('select in grouping query', () => {
+      expect(`
+          run: a -> {
+            group_by: astr
+            select: ai
+          }
+        `).toLogAtLeast(
+        errorMessage('Use of select is not allowed in a grouping query')
+      );
+    });
+
+    test('group_by in selecting query', () => {
+      expect(`
+          run: a -> {
+            select: ai
+            group_by: astr
+          }
+        `).toLogAtLeast(
+        errorMessage('Use of grouping is not allowed in a select query')
+      );
+    });
+
+    test('use of project instead of select', () => {
+      expect(`
+          run: a -> {
+            project: *
+          }
+        `).toLogAtLeast(
+        errorMessage(
+          "The 'project:' keyword is no longer supported. Use 'select:' instead."
+        )
+      );
+    });
+
+    test('unexpected us of "as" in select query', () => {
+      expect(`
+          run: a -> {
+            select: ai as name
+          }
+        `).toLogAtLeast(
+        errorMessage(
+          "Unsupported keyword 'as'. Use 'is' to name something (ex: `select: new_name is column_name`)"
+        )
+      );
     });
   });
 });

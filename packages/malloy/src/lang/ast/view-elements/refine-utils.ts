@@ -21,15 +21,11 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {
-  PipeSegment,
-  QueryFieldDef,
-  isQuerySegment,
-  isRawSegment,
-} from '../../../model';
-import {mergeCompositeFieldUsage} from '../../../model/composite_source_utils';
+import type {PipeSegment, QueryFieldDef} from '../../../model';
+import {isQuerySegment, isRawSegment} from '../../../model';
+import {mergeFieldUsage} from '../../composite-source-utils';
 import {nameFromDef} from '../../field-utils';
-import {MalloyElement} from '../types/malloy-element';
+import type {MalloyElement} from '../types/malloy-element';
 
 export function refine(
   logTo: MalloyElement,
@@ -93,34 +89,47 @@ export function refine(
         : undefined;
 
     if (isQuerySegment(from) && isQuerySegment(to)) {
-      const overlappingFields: QueryFieldDef[] = [];
-      const nonOverlappingFields: QueryFieldDef[] = [];
+      const overlappingFields: string[] = [];
+      const missingOut: string[] = [];
       const existingNames = new Map<string, QueryFieldDef>(
         to.queryFields.map((f: QueryFieldDef): [string, QueryFieldDef] => [
           nameFromDef(f),
           f,
         ])
       );
+      const outputFields = [...to.outputStruct.fields];
+      const queryFields = [...to.queryFields];
       for (const field of from.queryFields) {
-        if (existingNames.has(nameFromDef(field))) {
-          overlappingFields.push(field);
+        const fieldName = nameFromDef(field);
+        if (existingNames.has(fieldName)) {
+          overlappingFields.push(fieldName);
         } else {
-          nonOverlappingFields.push(field);
+          queryFields.push(field);
+          const outField = from.outputStruct.fields.find(
+            f => f.name === fieldName
+          );
+          if (outField) {
+            outputFields.push(outField);
+          } else {
+            missingOut.push(fieldName);
+          }
         }
       }
-      to.queryFields = [...to.queryFields, ...nonOverlappingFields];
+      to.queryFields = queryFields;
+      to.outputStruct.fields = outputFields;
       if (overlappingFields.length > 0) {
         logTo.logError(
           'name-conflict-in-refinement',
-          `overlapping fields in refinement: ${overlappingFields.map(
-            nameFromDef
-          )}`
+          `overlapping fields in refinement: ${overlappingFields.join(', ')}`
         );
       }
-      to.compositeFieldUsage = mergeCompositeFieldUsage(
-        to.compositeFieldUsage,
-        from.compositeFieldUsage
-      );
+      if (missingOut.length > 0) {
+        logTo.logError(
+          'name-conflict-in-refinement',
+          `missing output fields in refinement: ${missingOut.join(', ')}`
+        );
+      }
+      to.fieldUsage = mergeFieldUsage(to.fieldUsage, from.fieldUsage);
     } else if (from.type === 'index' && to.type === 'index') {
       to.indexFields = [...from.indexFields, ...to.indexFields];
     }

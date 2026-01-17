@@ -6,7 +6,7 @@
  */
 
 import {getBarChartSettings} from './get-bar_chart-settings';
-import {
+import type {
   ChartTooltipEntry,
   MalloyDataToChartDataHandler,
   MalloyVegaDataRecord,
@@ -14,8 +14,12 @@ import {
   VegaPadding,
   VegaSignalRef,
 } from '../types';
-import {getChartLayoutSettings} from '../chart-layout-settings';
+import type {ChartLayoutSettings} from '@/component/chart/chart-layout-settings';
 import {
+  getChartLayoutSettings,
+  getXAxisSettings,
+} from '@/component/chart/chart-layout-settings';
+import type {
   Data,
   EncodeEntry,
   GroupMark,
@@ -31,13 +35,12 @@ import {renderNumericField} from '../render-numeric-field';
 import {createMeasureAxis} from '../vega/measure-axis';
 import {getCustomTooltipEntries} from './get-custom-tooltips-entries';
 import {getMarkName} from '../vega/vega-utils';
-import {
-  CellValue,
-  Field,
-  RecordCell,
-  RepeatedRecordField,
-} from '../../data_tree';
+import type {CellValue, RecordCell, RepeatedRecordField} from '../../data_tree';
+import {Field} from '../../data_tree';
 import {NULL_SYMBOL, renderTimeString} from '../../util';
+import type {Tag} from '@malloydata/malloy-tag';
+import type {RenderMetadata} from '../render-result-metadata';
+import {convertLegacyToVizTag} from '../tag-utils';
 
 type BarDataRecord = {
   x: string | number;
@@ -59,14 +62,61 @@ function invertObject(obj: Record<string, string>): Record<string, string> {
   return inverted;
 }
 
+function getLimitedData({
+  xField,
+  seriesField,
+  maxSeries = 20,
+  maxSizePerBar,
+  isGrouping,
+  chartSettings,
+  chartTag,
+}: {
+  xField: Field;
+  seriesField?: Field | null;
+  maxSeries?: number;
+  maxSizePerBar?: number;
+  isGrouping: boolean;
+  chartSettings: ChartLayoutSettings;
+  chartTag: Tag;
+}) {
+  // Limit series values shown
+  const seriesLimit =
+    chartTag.numeric('series', 'limit') ??
+    Math.min(maxSeries, seriesField?.valueSet.size ?? 1);
+  const seriesValuesToPlot = seriesField
+    ? [...seriesField.valueSet.values()].slice(0, seriesLimit)
+    : [];
+
+  const refinedMaxSizePerBar =
+    maxSizePerBar ?? (seriesField && isGrouping) ? 8 : 8;
+
+  // Limit x axis values shown
+  const subGroupBars = seriesField && isGrouping ? seriesLimit : 1;
+  const maxSizePerXGroup = chartSettings.isSpark
+    ? 2
+    : Math.floor(refinedMaxSizePerBar * subGroupBars);
+  const barLimitTag = chartTag.numeric('x', 'limit');
+  const barLimit =
+    barLimitTag ?? Math.floor(chartSettings.plotWidth / maxSizePerXGroup);
+  const barValuesToPlot = [...xField.valueSet.values()].slice(0, barLimit);
+
+  return {
+    seriesValuesToPlot,
+    barValuesToPlot,
+    barLimit,
+    seriesLimit,
+  };
+}
+
 export function generateBarChartVegaSpec(
-  explore: RepeatedRecordField
+  explore: RepeatedRecordField,
+  metadata: RenderMetadata
 ): VegaChartProps {
-  const tag = explore.tag;
-  const chartTag = tag.tag('bar_chart') ?? tag.tag('bar');
+  const tag = convertLegacyToVizTag(explore.tag);
+  const chartTag = tag.tag('viz');
   if (!chartTag)
     throw new Error(
-      'Bar chart should only be rendered for bar_chart or bar tag'
+      'Bar chart should only be rendered for bar_chart or viz=bar tag'
     );
   const settings = getBarChartSettings(explore);
   // TODO: check that there are <=2 dimension fields, throw error otherwise
@@ -139,22 +189,66 @@ export function generateBarChartVegaSpec(
   const yDomainMin = Math.min(0, yMin);
   const yDomainMax = Math.max(0, yMax);
 
+  // TODO Chart settings and data limits interdependence...
+  // Could we have chartSettings be calculated from data limits so we don't have to recalculate xAxisSettings later?
+  // for xAxisSettings and data limits, just need the y sizing? to then know the plot area?
+  // so getChartLayoutSettings could...
+  //   - get y axis sizing
+  //   - determine x axis available space
+  //   - get max string (this is where data limits code comes in to play? is it just a callback fn for getMaxString() to be passed in?)
+  //   - calculate xAxisSettings correctly
   const chartSettings = getChartLayoutSettings(explore, chartTag, {
+    metadata,
     xField,
     yField,
-    chartType: 'bar_chart',
+    chartType: 'bar',
     getYMinMax: () => [yDomainMin, yDomainMax],
+    independentY: chartTag.has('y', 'independent'),
+    // TODO implement this so can calculate data limits here
+    // but then how do we get the data limits stuff back? we don't know the plotWidth until this fn runs
+    // do we separate out getYLayout vs getXLayout? there is weird interplay between the two
+    // getMaxString: ({isSpark, plotWidth}) => "foo"
+  });
+
+  // Data limits
+  const dataLimits = getLimitedData({
+    xField,
+    seriesField,
+    isGrouping,
+    chartSettings,
+    chartTag,
+  });
+
+  let maxString = '';
+  for (const value of dataLimits.barValuesToPlot) {
+    const stringValue = value.toString();
+    if (stringValue.length > maxString.length) {
+      maxString = stringValue;
+    }
+  }
+
+  // Recalculate xAxisSettings based on data limits
+  // TODO: do max string calcs for different data types (numbers / dates will be formatted)
+  const xAxisSettings = getXAxisSettings({
+    maxString,
+    chartHeight: chartSettings.plotHeight,
+    chartWidth: chartSettings.plotWidth,
+    xField,
+    parentField: explore,
+    vegaConfig: undefined,
+    isSpark: false,
   });
 
   // x axes across rows should auto share when distinct values <=20, unless user has explicitly set independent setting
-  const autoSharedX = xField.valueSet.size <= 20;
+  const autoSharedX = dataLimits.barValuesToPlot.length <= 20;
   const forceSharedX = chartTag.text('x', 'independent') === 'false';
   const forceIndependentX = chartTag.has('x', 'independent') && !forceSharedX;
   const shouldShareXDomain =
     forceSharedX || (autoSharedX && !forceIndependentX);
 
   // series legends across rows should auto share when distinct values <=20, unless user has explicitly set independent setting
-  const autoSharedSeries = seriesField && seriesField.valueSet.size <= 20;
+  const autoSharedSeries =
+    seriesField && dataLimits.seriesValuesToPlot.length <= 20;
   const forceSharedSeries = chartTag.text('series', 'independent') === 'false';
   const forceIndependentSeries =
     chartTag.has('series', 'independent') && !forceSharedSeries;
@@ -579,7 +673,7 @@ export function generateBarChartVegaSpec(
     autosize: {
       type: 'none',
       resize: true,
-      contains: 'content',
+      contains: 'padding',
     },
     data: [valuesData],
     padding: {...chartSettings.padding},
@@ -588,7 +682,7 @@ export function generateBarChartVegaSpec(
         name: 'xscale',
         type: 'band',
         domain: shouldShareXDomain
-          ? [...xField.valueSet]
+          ? [...dataLimits.barValuesToPlot]
           : {data: 'values', field: 'x'},
         range: 'width',
         paddingOuter: 0.05,
@@ -607,7 +701,7 @@ export function generateBarChartVegaSpec(
         type: 'ordinal',
         range: 'category',
         domain: shouldShareSeriesDomain
-          ? [...seriesField!.valueSet]
+          ? [...dataLimits.seriesValuesToPlot]
           : {
               data: 'values',
               field: 'series',
@@ -616,9 +710,10 @@ export function generateBarChartVegaSpec(
       {
         name: 'xOffset',
         type: 'band',
-        domain: shouldShareSeriesDomain
-          ? [...seriesField!.valueSet]
-          : {data: 'values', field: 'series'},
+        domain:
+          isDimensionalSeries && seriesField && shouldShareSeriesDomain
+            ? [...seriesField!.valueSet]
+            : {data: 'values', field: 'series'},
         range: {
           signal: `[0,bandwidth('xscale') * ${1 - barGroupPadding}]`,
         },
@@ -633,6 +728,7 @@ export function generateBarChartVegaSpec(
         labelOverlap: 'greedy',
         labelSeparation: 4,
         ...chartSettings.xAxis,
+        titleY: xAxisSettings.height,
         encode: {
           labels: {
             enter: {
@@ -691,7 +787,7 @@ export function generateBarChartVegaSpec(
     const legendSize = Math.min(
       LEGEND_MAX,
       chartSettings.totalWidth * LEGEND_PERC,
-      maxCharCt * 10 + 20
+      maxCharCt * 10 + 32
     );
 
     const legendSettings: Legend = {
@@ -770,6 +866,53 @@ export function generateBarChartVegaSpec(
       return cell.isTime() ? cell.value.valueOf() : cell.value;
     };
 
+    const localXSet = new Set();
+    const skipX = xValue => {
+      if (shouldShareXDomain) {
+        const isXOutOfLimit = !dataLimits.barValuesToPlot.includes(
+          xValue ?? NULL_SYMBOL
+        );
+        // Filter out missing date/time values
+        // TODO: figure out how we can show null values in continuous axes
+        const isXMissingDateTime = xIsDateorTime && xValue === null;
+        return isXOutOfLimit || isXMissingDateTime;
+      }
+
+      if (localXSet.size >= dataLimits.barLimit && !localXSet.has(xValue)) {
+        return true;
+      }
+      localXSet.add(xValue);
+      return false;
+    };
+    const skipSeries = seriesValue => {
+      if (isMeasureSeries) return false;
+      if (shouldShareSeriesDomain) {
+        return !!(
+          seriesField &&
+          isDimensionalSeries &&
+          !dataLimits.seriesValuesToPlot.includes(seriesValue)
+        );
+      }
+
+      if (
+        localSeriesSet.size >= dataLimits.seriesLimit &&
+        !localSeriesSet.has(seriesValue)
+      ) {
+        return true;
+      }
+      localSeriesSet.add(seriesValue);
+      return false;
+    };
+    const localSeriesSet = new Set();
+    const skipRecord = (row: RecordCell) => {
+      return (
+        skipX(getXValue(row)) ||
+        (seriesField
+          ? skipSeries(row.column(seriesField.name).value ?? NULL_SYMBOL)
+          : false)
+      );
+    };
+
     const mappedData: {
       __row: RecordCell;
       __values: {[name: string]: CellValue};
@@ -777,15 +920,17 @@ export function generateBarChartVegaSpec(
       y: CellValue;
       series: CellValue;
     }[] = [];
-    data.rows.forEach(row => {
+
+    for (let i = 0; i < data.rows.length; i++) {
+      const row = data.rows[i];
       const xValue = getXValue(row);
-      // Filter out missing date/time values
-      // TODO: figure out how we can show null values in continuous axes
-      if (xIsDateorTime && xValue === null) return;
-      // Map data fields to chart properties
       const seriesVal = seriesField
-        ? row.column(seriesField.name).value
+        ? row.column(seriesField.name).value ?? NULL_SYMBOL
         : yField.name;
+
+      if (skipRecord(row)) continue;
+
+      // Map data fields to chart properties
       mappedData.push({
         __values: row.allCellValues(),
         __row: row,
@@ -793,8 +938,12 @@ export function generateBarChartVegaSpec(
         y: row.column(yField.name).value,
         series: seriesVal,
       });
-    });
-    return mappedData;
+    }
+
+    return {
+      data: mappedData,
+      isDataLimited: data.rows.length > mappedData.length,
+    };
   };
 
   // Memoize tooltip data
@@ -806,7 +955,7 @@ export function generateBarChartVegaSpec(
     plotHeight: chartSettings.plotHeight,
     totalWidth: chartSettings.totalWidth,
     totalHeight: chartSettings.totalHeight,
-    chartType: 'bar_chart',
+    chartType: 'bar',
     chartTag,
     mapMalloyDataToChartData,
     getTooltipData: (item: Item, view: View) => {
@@ -826,7 +975,7 @@ export function generateBarChartVegaSpec(
             );
 
         const value = rec.y;
-        return field.isAtomic()
+        return field.isBasic()
           ? renderNumericField(field, value)
           : String(value);
       };
@@ -837,7 +986,10 @@ export function generateBarChartVegaSpec(
         records = item.datum.v;
 
         const title = xIsDateorTime
-          ? renderTimeString(new Date(x), xField.isDate(), xField.timeframe)
+          ? renderTimeString(new Date(x), {
+              isDate: xField.isDate(),
+              timeframe: xField.timeframe,
+            })
           : x;
 
         tooltipData = {
@@ -859,11 +1011,10 @@ export function generateBarChartVegaSpec(
         highlightedSeries = itemData.series;
         records = item.mark.group.datum.v;
         const title = xIsDateorTime
-          ? renderTimeString(
-              new Date(itemData.x),
-              xField.isDate(),
-              xField.timeframe
-            )
+          ? renderTimeString(new Date(itemData.x), {
+              isDate: xField.isDate(),
+              timeframe: xField.timeframe,
+            })
           : itemData.x;
 
         tooltipData = {

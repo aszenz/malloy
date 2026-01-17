@@ -5,27 +5,29 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import {
+import type {
   ChainOp,
-  isNumberClause,
-  isStringClause,
-  isStringCondition,
   NumberRange,
-  StringClause,
-  NumberClause,
-  ClauseBase,
-  isTemporalClause,
+  StringFilter,
+  NumberFilter,
   TemporalUnit,
   TemporalLiteral,
-  TemporalClause,
-} from './filter_clause';
+  TemporalFilter,
+  FilterExpression,
+} from './filter_interface';
+import {
+  isNumberFilter,
+  isStringFilter,
+  isStringCondition,
+  isTemporalFilter,
+} from './filter_interface';
 
 /**
  * If there is a minus token, add "not:true" to the clause
  */
 export function maybeNot(data: (Object | undefined)[]) {
   const [isMinus, op] = data;
-  if (isMinus && op && isStringClause(op)) {
+  if (isMinus && op && isStringFilter(op)) {
     return {...op, not: true};
   }
   return op;
@@ -96,7 +98,7 @@ function describeString(s: string) {
  * Generate the correct match clause operator based on the contents
  * of the match string.
  */
-export function matchOp(matchSrc: string): StringClause {
+export function matchOp(matchSrc: string): StringFilter {
   let matchTxt = matchSrc.trimStart();
   const {hasLike, percentEnd, percentStart, endSpace} =
     describeString(matchTxt);
@@ -132,16 +134,16 @@ export function matchOp(matchSrc: string): StringClause {
     }
     return {operator: '~', escaped_values: [matchTxt]};
   }
-  if (matchTxt.toLowerCase() === 'null' || matchTxt === 'NULL') {
+  if (matchTxt.toLowerCase() === 'null') {
     return {operator: 'null'};
   }
-  if (matchTxt === 'empty' || matchTxt === 'EMPTY') {
+  if (matchTxt.toLowerCase() === 'empty') {
     return {operator: 'empty'};
   }
   return {operator: '=', values: [unescape(matchTxt)]};
 }
 
-function sameAs<T extends ClauseBase>(a: T, b: ClauseBase): b is T {
+function sameAs<T extends FilterExpression>(a: T, b: FilterExpression): b is T {
   return (
     a.operator === b.operator && (a['not'] ?? false) === (b['not'] ?? false)
   );
@@ -151,8 +153,9 @@ export function conjoin(
   left: Object,
   op: string,
   right: Object
-): StringClause | null {
-  if (isStringClause(left) && isStringClause(right)) {
+): StringFilter | null {
+  op = op.toLowerCase();
+  if (isStringFilter(left) && isStringFilter(right)) {
     if (op === ',') {
       if (left.operator === '~' && sameAs(left, right)) {
         return {
@@ -180,10 +183,11 @@ export function joinNumbers(
   left: Object,
   op: string,
   right: Object
-): NumberClause | null {
-  if (isNumberClause(left) && isNumberClause(right)) {
+): NumberFilter | null {
+  op = op.toLowerCase();
+  if (isNumberFilter(left) && isNumberFilter(right)) {
     if (op === 'or' && left.operator === '=' && sameAs(left, right)) {
-      const ret: NumberClause = {
+      const ret: NumberFilter = {
         operator: '=',
         values: [...left.values, ...right.values],
       };
@@ -222,7 +226,7 @@ export function mkValues(n: string, nList: string[]) {
 }
 
 export function numNot(op: Object, notToken: unknown) {
-  if (isNumberClause(op) && notToken) {
+  if (isNumberFilter(op) && notToken) {
     if (op.operator === '=') return {operator: '!=', values: op.values};
     if (op.operator === '!=') return {operator: '=', values: op.values};
     return {...op, not: true};
@@ -231,7 +235,17 @@ export function numNot(op: Object, notToken: unknown) {
 }
 
 export function temporalNot(op: Object, notToken: unknown) {
-  if (isTemporalClause(op) && notToken) {
+  if (isTemporalFilter(op) && notToken) {
+    // maintain not-ness for ease of testing
+    if ('not' in op) {
+      const ret = {...op};
+      if (op.not) {
+        delete ret.not;
+      } else {
+        ret.not = true;
+      }
+      return ret;
+    }
     return {...op, not: true};
   }
   return op;
@@ -241,8 +255,9 @@ export function joinTemporal(
   left: Object,
   op: string,
   right: Object
-): TemporalClause | null {
-  if (isTemporalClause(left) && isTemporalClause(right)) {
+): TemporalFilter | null {
+  op = op.toLowerCase();
+  if (isTemporalFilter(left) && isTemporalFilter(right)) {
     // if (
     //   (op === ',' || op === 'or') &&
     //   left.operator === '=' &&

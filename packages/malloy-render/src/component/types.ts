@@ -5,10 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import {Tag} from '@malloydata/malloy-tag';
-import {Item, Spec, View} from 'vega';
-import {JSX} from 'solid-js';
-import {
+import type * as Malloy from '@malloydata/malloy-interfaces';
+import type {Tag} from '@malloydata/malloy-tag';
+import type {Item, Spec, View} from 'vega';
+import type {JSX} from 'solid-js';
+import type {
   Cell,
   DrillEntry,
   Field,
@@ -29,9 +30,11 @@ export type VegaPadding = {
   right?: number;
   bottom?: number;
 };
-export type MalloyDataToChartDataHandler = (
-  data: RepeatedRecordCell
-) => unknown[];
+export type MalloyDataToChartDataHandler = (data: RepeatedRecordCell) => {
+  data: unknown[];
+  isDataLimited: boolean;
+  dataLimitMessage?: string;
+};
 export type VegaChartProps = {
   spec: Spec;
   plotWidth: number;
@@ -86,6 +89,17 @@ type ScaleType = 'quantitative' | 'nominal';
 export type Channel = {
   fields: string[];
   type: ScaleType | null;
+  independent: boolean | 'auto';
+};
+
+export type YChannel = {
+  fields: string[];
+  type: ScaleType | null;
+  independent: boolean;
+};
+
+export type SeriesChannel = Channel & {
+  limit: number | 'auto';
 };
 
 export type TableConfig = {
@@ -103,4 +117,6 @@ export type DrillData = {
   copyQueryToClipboard: () => Promise<void>;
   query: string;
   whereClause: string;
+  stableQuery: Malloy.Query | undefined;
+  stableDrillClauses: Malloy.DrillOperation[] | undefined;
 };

@@ -21,20 +21,18 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {
+import type {
   Expr,
   TemporalFieldType,
   TimestampUnit,
   CastType,
   TypecastExpr,
   TimeDeltaExpr,
-  mkTemporal,
-  isCastType,
   ExpressionValueType,
-  isDateUnit,
 } from '../../model/malloy_types';
+import {mkTemporal, isCastType, isDateUnit, TD} from '../../model/malloy_types';
 
-import {TimeResult} from './types/time-result';
+import type {TimeResult} from './types/time-result';
 
 export function timeOffset(
   timeType: TemporalFieldType,
@@ -100,7 +98,7 @@ export function mkTimeResult(
   tt: TimestampUnit | undefined
 ): TimeResult {
   if (tt) {
-    if (t.type === 'timestamp') {
+    if (TD.isAnyTimestamp(t)) {
       return {...t, timeframe: tt};
     }
     if (isDateUnit(tt)) {

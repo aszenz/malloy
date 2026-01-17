@@ -7,7 +7,7 @@
 
 import {diff} from 'jest-diff';
 import * as nearley from 'nearley';
-import {NumberClause} from '../filter_clause';
+import type {NumberFilter} from '../filter_interface';
 import fnumber_grammar from '../lib/fexpr_number_parser';
 import {NumberFilterExpression} from '../number_filter_expression';
 import {inspect} from 'util';
@@ -16,7 +16,7 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace jest {
     interface Matchers<R> {
-      isNumberFilter(expected: NumberClause, unparse?: string): R;
+      isNumberFilter(expected: NumberFilter, unparse?: string): R;
     }
   }
 }
@@ -24,7 +24,7 @@ declare global {
 expect.extend({
   isNumberFilter(
     src: string,
-    expectedParse: NumberClause,
+    expectedParse: NumberFilter,
     expectedUnparse?: string
   ) {
     const fnumber_parser = new nearley.Parser(
@@ -82,8 +82,14 @@ describe('number filter expressions', () => {
   test('-N', () => {
     expect('-5').isNumberFilter({operator: '=', values: ['-5']});
   });
-  test('!= 5,6', () => {
+  test(' != 5,6', () => {
     expect('!= 5, 6').isNumberFilter({operator: '!=', values: ['5', '6']});
+  });
+  test('not != 5,6', () => {
+    expect('not != 5, 6').isNumberFilter(
+      {operator: '=', values: ['5', '6']},
+      '5, 6'
+    );
   });
   test('N.N', () => {
     expect('4.2').isNumberFilter({operator: '=', values: ['4.2']});
@@ -96,6 +102,12 @@ describe('number filter expressions', () => {
   });
   test('= N', () => {
     expect('= 42').isNumberFilter({operator: '=', values: ['42']}, '42');
+  });
+  test('not = X', () => {
+    expect('not = 42').isNumberFilter(
+      {operator: '!=', values: ['42']},
+      '!= 42'
+    );
   });
   test('!= N', () => {
     expect('!= 42').isNumberFilter({operator: '!=', values: ['42']});
@@ -218,5 +230,4 @@ describe('number filter expressions', () => {
       '!= 1, 2, 3'
     );
   });
-  test.todo('all the ways that not can be applied');
 });

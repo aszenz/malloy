@@ -25,7 +25,7 @@ struct SourceInfo {
 
 struct ParameterInfo {
   1: required string name,
-  2: required AtomicType type,
+  2: required ParameterType type,
   3: optional LiteralValue default_value,
 }
 
@@ -95,6 +95,7 @@ union FieldInfo {
   2: required MeasureInfo measure,
   3: required JoinInfo join,
   4: required ViewInfo view,
+  5: required CalculateInfo calculate,
 }
 
 // TODO should these just be "AtomicField" with a "fieldtype"
@@ -140,6 +141,12 @@ struct ViewInfo {
   // Possibly need `filterList` depending on how we do drills
 }
 
+struct CalculateInfo {
+  1: required string name,
+  2: required AtomicType type,
+  3: optional list<Annotation> annotations,
+}
+
 struct View {
   2: required ViewDefinition definition,
   3: optional list<Annotation> annotations,
@@ -159,6 +166,7 @@ struct BooleanType {
 enum NumberSubtype {
   INTEGER = 1,
   DECIMAL = 2,
+  BIGINT = 3,
 }
 
 struct NumberType {
@@ -176,6 +184,19 @@ struct RecordType {
   1: required list<DimensionInfo> fields
 }
 
+struct FilterExpressionType {
+  1: required FilterableType filter_type;
+}
+
+union FilterableType {
+  1: required StringType string_type;
+  2: required BooleanType boolean_type;
+  3: required NumberType number_type;
+  6: required DateType date_type;
+  7: required TimestampType timestamp_type;
+  8: required TimestamptzType timestamptz_type;
+}
+
 union AtomicType {
   1: required StringType string_type,
   2: required BooleanType boolean_type,
@@ -186,6 +207,21 @@ union AtomicType {
   7: required TimestampType timestamp_type,
   9: required ArrayType array_type,
   10: required RecordType record_type,
+  11: required TimestamptzType timestamptz_type,
+}
+
+union ParameterType {
+  1: required StringType string_type,
+  2: required BooleanType boolean_type,
+  3: required NumberType number_type,
+  4: required JSONType json_type,
+  5: required SQLNativeType sql_native_type,
+  6: required DateType date_type,
+  7: required TimestampType timestamp_type,
+  9: required ArrayType array_type,
+  10: required RecordType record_type,
+  11: required FilterExpressionType filter_expression_type,
+  12: required TimestamptzType timestamptz_type,
 }
 
 struct SQLNativeType {
@@ -219,6 +255,10 @@ struct TimestampType {
   2: optional TimestampTimeframe timeframe,
 }
 
+struct TimestamptzType {
+  2: optional TimestampTimeframe timeframe,
+}
+
 /*
 
 Questions:
@@ -236,8 +276,11 @@ union ViewOperation {
   2: required Aggregate aggregate,
   3: OrderBy order_by,
   4: required Limit limit,
-  5: required Where where,
+  5: required FilterOperation where,
   6: required Nest nest,
+  7: required FilterOperation having,
+  8: required DrillOperation drill,
+  9: required CalculateOperation calculate,
 }
 
 struct GroupBy {
@@ -275,17 +318,32 @@ struct Limit {
 // allow me to have a union whose property is also a union, since I'm compressing them
 // into an intersection type of `{__type: } & Where`. If Where is also a union, then
 // there would be two `__type` fields...
-struct Where {
+struct FilterOperation {
   1: required Filter filter,
+}
+
+struct DrillOperation {
+  1: required Filter filter,
+}
+
+struct CalculateOperation {
+  1: required string name,
+  2: required Field field,
 }
 
 union Filter {
   1: required FilterStringApplication filter_string,
+  2: required LiteralEqualityComparison literal_equality,
 }
 
 struct FilterStringApplication {
-  1: required Reference field_reference,
+  1: required Expression expression,
   2: required string filter,
+}
+
+struct LiteralEqualityComparison {
+  1: required Expression expression,
+  2: required LiteralValue value,
 }
 
 /**
@@ -372,6 +430,7 @@ union LiteralValue {
   4: required TimestampLiteral timestamp_literal,
   5: required BooleanLiteral boolean_literal,
   6: required NullLiteral null_literal,
+  7: required FilterExpressionLiteral filter_expression_literal,
 }
 
 struct StringLiteral {
@@ -380,6 +439,7 @@ struct StringLiteral {
 
 struct NumberLiteral {
   1: required double number_value,
+  2: optional string string_value,
 }
 
 struct BooleanLiteral {
@@ -389,20 +449,32 @@ struct BooleanLiteral {
 struct DateLiteral {
   1: required string date_value,
   2: optional DateTimeframe granularity,
+  3: optional string timezone,
 }
 
 struct TimestampLiteral {
   1: required string timestamp_value,
   2: optional TimestampTimeframe granularity,
+  3: optional string timezone,
 }
 
 struct NullLiteral {
+}
+
+struct FilterExpressionLiteral {
+  1: required string filter_expression_value,
+}
+
+struct LiteralValueExpression {
+  1: required LiteralValue literal_value,
 }
 
 union Expression {
   1: required Reference field_reference,
   2: required TimeTruncationFieldReference time_truncation,
   3: required FilteredField filtered_field,
+  4: required LiteralValueExpression literal_value,
+  5: required MovingAverage moving_average
 }
 
 struct TimeTruncationFieldReference {
@@ -412,7 +484,14 @@ struct TimeTruncationFieldReference {
 
 struct FilteredField {
   1: required Reference field_reference,
-  2: required list<Where> where,
+  2: required list<FilterOperation> where,
+}
+
+struct MovingAverage {
+  1: required Reference field_reference,
+  2: optional i32 rows_preceding,
+  3: optional i32 rows_following,
+  4: optional list<Reference> partition_fields,
 }
 
 struct StringCell {
@@ -425,6 +504,10 @@ struct BooleanCell {
 
 struct NumberCell {
   1: required double number_value,
+  2: optional NumberSubtype subtype,
+  // String representation for numbers that exceed JavaScript's Number.MAX_SAFE_INTEGER
+  // or require precision beyond float64. Used for bigints and future large decimals.
+  3: optional string string_value,
 }
 
 struct NullCell {}
@@ -481,6 +564,7 @@ struct Result {
   5: optional list<Annotation> annotations,
   6: optional list<Annotation> model_annotations,
   7: optional string query_timezone,
+  8: optional list<Annotation> source_annotations,
 }
 
 /*
@@ -586,12 +670,23 @@ struct LogMessage {
   4: required string message;
 }
 
+struct TimingInfo {
+  1: required string name;
+  3: required i32 duration_ms;
+  4: optional list<TimingInfo> detailed_timing;
+}
+
 // Given the URL to a model, return the StableModelDef for that model
 
 struct CompileModelRequest {
+  // Main parameters
   1: required string model_url,
   2: optional string extend_model_url,
 
+  // Options
+  4: optional bool exclude_references,
+
+  // Response to compiler needs
   9: optional CompilerNeeds compiler_needs,
 }
 
@@ -600,15 +695,22 @@ struct CompileModelResponse {
 
   8: optional list<LogMessage> logs,
   9: optional CompilerNeeds compiler_needs,
+  10: optional list<Translation> translations;
+  11: optional TimingInfo timing_info;
 }
 
 // Given the URL to a model and a name of a queryable thing, get a StableSourceDef
 
 struct CompileSourceRequest {
+  // Main parameters
   1: required string model_url,
   2: required string name,
   3: optional string extend_model_url,
 
+  // Options
+  4: optional bool exclude_references,
+
+  // Response to compiler needs
   9: optional CompilerNeeds compiler_needs,
 }
 
@@ -617,46 +719,71 @@ struct CompileSourceResponse {
 
   8: optional list<LogMessage> logs,
   9: optional CompilerNeeds compiler_needs,
+  11: optional TimingInfo timing_info;
 }
 
 // Given a StableQueryDef and the URL to a model, run it and return a StableResult
 
 struct RunQueryRequest {
+  // Main parameters
   1: required string model_url,
-  2: required Query query,
+  2: optional Query query,
+  5: optional string query_malloy,
 
+  // Options
+  3: optional i32 default_row_limit,
+  4: optional bool exclude_references,
+
+  // Response to compiler needs
   9: optional CompilerNeeds compiler_needs,
 }
 
 struct RunQueryResponse {
   1: optional Result result,
 
+  7: optional i32 default_row_limit_added,
   8: optional list<LogMessage> logs,
   9: optional CompilerNeeds compiler_needs,
+  11: optional TimingInfo timing_info;
 }
 
 // Given a StableQueryDef and the URL to a model, compile it and return a StableResultDef
 
 struct CompileQueryRequest {
+  // Main parameters
   1: required string model_url,
-  2: required Query query,
+  2: optional Query query,
+  5: optional string query_malloy,
 
+  // Options
+  3: optional i32 default_row_limit,
+  4: optional bool exclude_references,
+
+  // Response to compiler needs
   9: optional CompilerNeeds compiler_needs,
 }
 
 struct CompileQueryResponse {
   1: optional Result result,
 
+  7: optional i32 default_row_limit_added,
   8: optional list<LogMessage> logs,
   9: optional CompilerNeeds compiler_needs,
+  10: optional list<Translation> translations;
+  11: optional TimingInfo timing_info;
 }
 
 // Given a URL to a model and the name of a source, run the indexing query
 
 struct RunIndexQueryRequest {
+  // Main parameters
   1: required string model_url,
   2: required string source_name,
 
+  // Options
+  4: optional bool exclude_references,
+
+  // Response to compiler needs
   9: optional CompilerNeeds compiler_needs,
 }
 
@@ -664,4 +791,5 @@ struct RunIndexQueryResponse {
   1: optional Result result,
 
   9: optional CompilerNeeds compiler_needs,
+  11: optional TimingInfo timing_info;
 }

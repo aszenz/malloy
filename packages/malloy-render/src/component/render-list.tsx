@@ -1,6 +1,6 @@
 import {For} from 'solid-js';
-import {applyRenderer} from './apply-renderer';
-import {RendererProps} from './types';
+import {applyRenderer} from '@/component/renderer/apply-renderer';
+import type {RendererProps} from './types';
 
 export function renderList(props: RendererProps) {
   if (props.dataColumn.isNull()) return '∅';

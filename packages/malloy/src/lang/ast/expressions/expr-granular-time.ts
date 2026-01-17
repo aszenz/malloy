@@ -21,23 +21,23 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {
+import type {
   Expr,
-  isDateUnit,
-  mkTemporal,
+  TemporalTypeDef,
   TimestampUnit,
-  TD,
 } from '../../../model/malloy_types';
+import {isDateUnit, mkTemporal, TD} from '../../../model/malloy_types';
 
 import {errorFor} from '../ast-utils';
 import * as TDU from '../typedesc-utils';
 import {timeOffset} from '../time-utils';
-import {ExprValue} from '../types/expr-value';
+import type {ExprValue} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
-import {FieldSpace} from '../types/field-space';
-import {GranularResult} from '../types/granular-result';
+import type {FieldSpace} from '../types/field-space';
+import type {GranularResult} from '../types/granular-result';
 import {ExprTime} from './expr-time';
 import {Range} from './range';
+import type * as Malloy from '@malloydata/malloy-interfaces';
 
 /**
  * GranularTime is a moment in time which ALSO has a "granularity"
@@ -49,7 +49,7 @@ import {Range} from './range';
 
 export class ExprGranularTime extends ExpressionDef {
   elementType = 'granularTime';
-  legalChildTypes = [TDU.timestampT, TDU.dateT];
+  legalChildTypes = [TDU.timestampT, TDU.timestamptzT, TDU.dateT];
   constructor(
     readonly expr: ExpressionDef,
     readonly units: TimestampUnit,
@@ -62,20 +62,51 @@ export class ExprGranularTime extends ExpressionDef {
     return true;
   }
 
+  drillExpression(): Malloy.Expression | undefined {
+    const lhs = this.expr.drillExpression();
+    if (lhs?.kind !== 'field_reference') return undefined;
+    return {
+      kind: 'time_truncation',
+      field_reference: {
+        name: lhs.name,
+        path: lhs.path,
+      },
+      truncation: this.units,
+    };
+  }
+
   getExpression(fs: FieldSpace): ExprValue {
     const timeframe = this.units;
     const exprVal = this.expr.getExpression(fs);
+    let timeType: TemporalTypeDef;
+    let tsVal: GranularResult;
     if (TD.isTemporal(exprVal)) {
-      const tsVal: GranularResult = {
-        ...exprVal,
-        timeframe: timeframe,
-      };
+      if (exprVal.type === 'date') {
+        if (!isDateUnit(timeframe)) {
+          return this.loggedErrorExpr(
+            'unsupported-type-for-time-truncation',
+            `Cannot truncate date to timestamp unit '${timeframe}'`
+          );
+        }
+        tsVal = {...exprVal, timeframe: timeframe};
+        timeType = {type: 'date', timeframe};
+      } else {
+        // timestamp or timestamptz
+        tsVal = {...exprVal, timeframe: timeframe};
+        if (exprVal.type === 'timestamptz') {
+          timeType = {type: 'timestamptz', timeframe};
+        } else {
+          timeType = {type: 'timestamp', timeframe};
+        }
+      }
       if (this.truncate) {
         tsVal.value = {
           node: 'trunc',
-          e: mkTemporal(exprVal.value, exprVal.type),
+          e: mkTemporal(exprVal.value, timeType),
           units: timeframe,
         };
+      } else {
+        tsVal.value = exprVal.value;
       }
       return tsVal;
     }
@@ -121,11 +152,11 @@ export class ExprGranularTime extends ExpressionDef {
   toRange(fs: FieldSpace): Range {
     const begin = this.getExpression(fs);
     const one: Expr = {node: 'numberLiteral', literal: '1'};
-    if (begin.type === 'timestamp') {
-      const beginTS = ExprTime.fromValue('timestamp', begin);
+    if (TD.isAnyTimestamp(begin)) {
+      const beginTS = ExprTime.fromValue(begin.type, begin);
       const endTS = new ExprTime(
-        'timestamp',
-        timeOffset('timestamp', begin.value, '+', one, this.units),
+        begin.type,
+        timeOffset(begin.type, begin.value, '+', one, this.units),
         [begin]
       );
       return new Range(beginTS, endTS);

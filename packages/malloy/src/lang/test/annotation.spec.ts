@@ -31,7 +31,7 @@ import {
 } from './test-translator';
 import './parse-expects';
 import {diff} from 'jest-diff';
-import {Annotation} from '../../model/malloy_types';
+import type {Annotation} from '../../model/malloy_types';
 
 interface TstAnnotation {
   inherits?: TstAnnotation;
@@ -258,6 +258,30 @@ describe('document annotation', () => {
     const notes = model?.annotation;
     expect(notes).matchesAnnotation({notes: ['## model1\n', '## model2\n']});
   });
+  test('annotations and renamed fields', () => {
+    const m = model`
+      source: aplus is a extend {
+        # from_inherit
+        rename: _cost is af
+      }
+      source: inventory_items is aplus extend {
+        # block
+        rename:
+          # b4name
+        cost_prep is _cost
+      }
+    `;
+    expect(m).toTranslate();
+    const src = m.translator.getSourceDef('inventory_items');
+    expect(src).toBeDefined();
+    const cost_prep = getFieldDef(src!, 'cost_prep');
+    expect(cost_prep).toBeDefined();
+    expect(cost_prep!.annotation).matchesAnnotation({
+      inherits: {blockNotes: ['# from_inherit\n']},
+      notes: ['# b4name\n'],
+      blockNotes: ['# block\n'],
+    });
+  });
   test('ignores objectless object annotations', () => {
     const m = new TestTranslator(`
       # note1
@@ -424,6 +448,29 @@ describe('query operation annotations', () => {
         select: *
       }
     `).toLog(errorMessage('Model annotations not allowed at this scope'));
+  });
+  test('outputStruct has annotation', () => {
+    const m = new TestTranslator(`
+      run: a -> {
+        select:
+          # note
+          note_a is astr
+      }
+    `);
+    expect(m).toTranslate();
+    const query = m.getQuery(0);
+    expect(query).toBeDefined();
+    if (query) {
+      const segment = query.pipeline[0];
+      if ('outputStruct' in segment) {
+        const outputField = getFieldDef(segment.outputStruct, 'note_a');
+        expect(outputField.annotation).matchesAnnotation({
+          notes: ['# note\n'],
+        });
+      } else {
+        throw new Error('Expected segment to have outputStruct');
+      }
+    }
   });
   test('project new definition annotation', () => {
     const m = new TestTranslator(`
@@ -825,8 +872,7 @@ describe('query operation annotations', () => {
       `);
       expect(m).toLog(
         warningMessage('Tags on `except:` are ignored'),
-        warningMessage('Tags on `except:` are ignored'),
-        warningMessage('`except: *` is implied, unless another clause uses *')
+        warningMessage('Tags on `except:` are ignored')
       );
     });
     test('oprhaned annotation', () => {

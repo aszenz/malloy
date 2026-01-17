@@ -5,17 +5,19 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import {ANTLRErrorListener, Token} from 'antlr4ts';
+import type {ANTLRErrorListener, Token} from 'antlr4ts';
 import {MalloyParser} from '../lib/Malloy/MalloyParser';
-import {checkCustomErrorMessage, ErrorCase} from './custom-error-messages';
-import {
+import type {ErrorCase} from './custom-error-messages';
+import {checkCustomErrorMessage} from './custom-error-messages';
+import type {
   MessageLogger,
   MessageCode,
   MessageParameterType,
   LogMessageOptions,
-  makeLogMessage,
 } from '../parse-log';
-import {rangeFromToken, SourceInfo} from '../utils';
+import {makeLogMessage} from '../parse-log';
+import type {SourceInfo} from '../utils';
+import {rangeFromToken} from '../utils';
 
 // A set of custom error messages and their triggering cases,
 // used for syntax error message re-writing when ANTLR would
@@ -150,6 +152,90 @@ export const malloyCustomErrorCases: ErrorCase[] = [
       'timezone',
     ],
     ruleContextOptions: ['queryStatement'],
+  },
+  {
+    errorMessage:
+      "Expected a query statement, '${offendingSymbol}:' is not a keyword.",
+    ruleContextOptions: ['queryStatement'],
+    offendingSymbol: MalloyParser.IDENTIFIER,
+    lookAheadOptions: [[MalloyParser.COLON, MalloyParser.IDENTIFIER]],
+    alternatives: {
+      replace: '${offendingSymbol}:',
+      with: ['group_by:', 'select:', 'aggregate:', 'calculate:', 'nest:'],
+    },
+  },
+  {
+    errorMessage:
+      "Expected a source statement, '${offendingSymbol}:' is not a keyword.",
+    ruleContextOptions: ['exploreStatement'],
+    offendingSymbol: MalloyParser.IDENTIFIER,
+    lookAheadOptions: [[MalloyParser.COLON, MalloyParser.IDENTIFIER]],
+    alternatives: {
+      replace: '${offendingSymbol}:',
+      with: ['dimension:', 'measure:', 'primary_key:', 'view:', 'join:'],
+    },
+  },
+  {
+    errorMessage:
+      "Expected a statement, '${offendingSymbol}:' is not a keyword.",
+    ruleContextOptions: ['malloyDocument'],
+    offendingSymbol: MalloyParser.IDENTIFIER,
+    lookAheadOptions: [[MalloyParser.COLON, MalloyParser.IDENTIFIER]],
+    alternatives: {
+      replace: '${offendingSymbol}:',
+      with: ['run:', 'query:', 'source:'],
+    },
+  },
+  {
+    errorMessage:
+      '`count(distinct expression)` deprecated, use `count(expression)` instead.',
+    offendingSymbol: MalloyParser.DISTINCT,
+    ruleContextOptions: ['fieldExpr'],
+    precedingTokenOptions: [[MalloyParser.COUNT], [MalloyParser.OPAREN]],
+  },
+  {
+    errorMessage:
+      "Unexpected type '${offendingSymbol}' in dimension definition. Expected an expression or field reference.",
+    offendingSymbolTextOptions: [
+      'string',
+      'number',
+      'int',
+      'integer',
+      'bool',
+      'boolean',
+      'date',
+      'time',
+      'timestamp',
+      'array',
+    ],
+    ruleContextOptions: ['fieldExpr'],
+    precedingTokenOptions: [[MalloyParser.IDENTIFIER], [MalloyParser.IS]],
+  },
+  // Identify a case where a user is using an open parenthesis following an
+  // identifier that does not represent a valid function.
+  {
+    errorMessage:
+      "Unknown function '${previousSymbol}'. You can find available functions here: https://docs.malloydata.dev/documentation/language/functions",
+    offendingSymbol: MalloyParser.OPAREN,
+    ruleContextOptions: ['vExpr'],
+    precedingTokenOptions: [[MalloyParser.IDENTIFIER]],
+  },
+  {
+    errorMessage:
+      "The 'project:' keyword is no longer supported. Use 'select:' instead.",
+    offendingSymbol: MalloyParser.PROJECT,
+  },
+  {
+    errorMessage:
+      "Unsupported keyword 'as'. Use 'is' to name something (ex: `dimension: name is expression`)",
+    offendingSymbolTextOptions: ['as'],
+    ruleContextOptions: ['isDefine'],
+  },
+  {
+    // Broader catch-all case for the 'as' keyword, including an alternative example.
+    errorMessage:
+      "Unsupported keyword 'as'. Use 'is' to name something (ex: `select: new_name is column_name`)",
+    offendingSymbolTextOptions: ['as'],
   },
 ];
 

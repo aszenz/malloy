@@ -5,10 +5,15 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import * as Malloy from '@malloydata/malloy-interfaces';
+import type * as Malloy from '@malloydata/malloy-interfaces';
 import {flights_model} from './flights_model';
 import './expects';
-import {ASTOrderByViewOperation, ASTQuery} from './query-ast';
+import type {
+  ASTAggregateViewOperation,
+  ASTArrowQueryDefinition,
+  ASTOrderByViewOperation,
+} from './query-ast';
+import {ASTQuery} from './query-ast';
 
 function dedent(strs: TemplateStringsArray) {
   const str = strs.join('');
@@ -355,7 +360,10 @@ describe('query builder', () => {
                         {
                           filter: {
                             kind: 'filter_string',
-                            field_reference: {name: 'carrier'},
+                            expression: {
+                              kind: 'field_reference',
+                              name: 'carrier',
+                            },
                             filter: 'WN, AA',
                           },
                         },
@@ -405,7 +413,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: 'WN, AA',
                 },
               },
@@ -414,6 +425,54 @@ describe('query builder', () => {
         },
       },
       malloy: 'run: flights -> { where: carrier ~ f`WN, AA` }',
+    });
+  });
+  test('add a where with a path', () => {
+    const from: Malloy.Query = {
+      definition: {
+        kind: 'arrow',
+        source: {
+          kind: 'source_reference',
+          name: 'flights',
+        },
+        view: {
+          kind: 'segment',
+          operations: [],
+        },
+      },
+    };
+    expect((q: ASTQuery) => {
+      q.getOrAddDefaultSegment().addWhere('state', ['origin'], 'TX');
+    }).toModifyQuery({
+      model: flights_model,
+      from,
+      to: {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'where',
+                filter: {
+                  kind: 'filter_string',
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'state',
+                    path: ['origin'],
+                  },
+                  filter: 'TX',
+                },
+              },
+            ],
+          },
+        },
+      },
+      malloy: 'run: flights -> { where: origin.state ~ f`TX` }',
     });
   });
   test('add a parsed where', () => {
@@ -452,7 +511,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: 'WN, AA',
                 },
               },
@@ -508,7 +570,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: "'",
                 },
               },
@@ -516,7 +581,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: '\'"',
                 },
               },
@@ -524,7 +592,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: '`',
                 },
               },
@@ -532,7 +603,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: "`'",
                 },
               },
@@ -540,7 +614,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: '`\'"',
                 },
               },
@@ -548,7 +625,10 @@ describe('query builder', () => {
                 kind: 'where',
                 filter: {
                   kind: 'filter_string',
-                  field_reference: {name: 'carrier'},
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
                   filter: "`'\"\"\"'''",
                 },
               },
@@ -559,13 +639,342 @@ describe('query builder', () => {
       malloy: dedent`
       run: flights -> {
         where:
-          carrier ~ f\`'\`
-          carrier ~ f\`'"\`
-          carrier ~ f'\`'
-          carrier ~ f"\`'"
-          carrier ~ f\`\\\`"\`
+          carrier ~ f\`'\`,
+          carrier ~ f\`'"\`,
+          carrier ~ f'\`',
+          carrier ~ f"\`'",
+          carrier ~ f\`\\\`"\`,
           carrier ~ f\`\\\`"""'''\`
       }`,
+    });
+  });
+  test('add some drills', () => {
+    const from: Malloy.Query = {
+      definition: {
+        kind: 'arrow',
+        source: {
+          kind: 'source_reference',
+          name: 'flights',
+        },
+        view: {
+          kind: 'segment',
+          operations: [],
+        },
+      },
+    };
+    expect((q: ASTQuery) => {
+      const segment = q.getOrAddDefaultSegment();
+      segment.addDrill({
+        filter: {
+          kind: 'filter_string',
+          expression: {
+            kind: 'field_reference',
+            name: 'carrier',
+          },
+          filter: 'WN, AA',
+        },
+      });
+      segment.addDrill({
+        filter: {
+          kind: 'literal_equality',
+          expression: {
+            kind: 'field_reference',
+            name: 'nickname',
+            path: ['top_carriers'],
+          },
+          value: {
+            kind: 'string_literal',
+            string_value: 'Southwest',
+          },
+        },
+      });
+    }).toModifyQuery({
+      model: flights_model,
+      from,
+      to: {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'drill',
+                filter: {
+                  kind: 'filter_string',
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
+                  filter: 'WN, AA',
+                },
+              },
+              {
+                kind: 'drill',
+                filter: {
+                  kind: 'literal_equality',
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'nickname',
+                    path: ['top_carriers'],
+                  },
+                  value: {
+                    kind: 'string_literal',
+                    string_value: 'Southwest',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+      malloy: dedent`
+        run: flights -> {
+          drill:
+            carrier ~ f\`WN, AA\`,
+            top_carriers.nickname = "Southwest"
+        }
+      `,
+    });
+  });
+  test('can get drill field info', () => {
+    const from: Malloy.Query = {
+      definition: {
+        kind: 'arrow',
+        source: {
+          kind: 'source_reference',
+          name: 'flights',
+        },
+        view: {
+          kind: 'segment',
+          operations: [],
+        },
+      },
+    };
+    const q = new ASTQuery({model: flights_model, query: from});
+    const segment = q.getOrAddDefaultSegment();
+    const drill = segment.addDrill({
+      filter: {
+        kind: 'literal_equality',
+        expression: {
+          kind: 'field_reference',
+          name: 'nickname',
+          path: ['top_carriers'],
+        },
+        value: {
+          kind: 'string_literal',
+          string_value: 'Southwest',
+        },
+      },
+    });
+    expect(drill.filter.expression.getFieldInfo()).toMatchObject({
+      kind: 'dimension',
+      type: {kind: 'string_type'},
+    });
+  });
+  test('add a having', () => {
+    const from: Malloy.Query = {
+      definition: {
+        kind: 'arrow',
+        source: {
+          kind: 'source_reference',
+          name: 'flights',
+        },
+        view: {
+          kind: 'segment',
+          operations: [],
+        },
+      },
+    };
+    expect((q: ASTQuery) => {
+      q.getOrAddDefaultSegment().addHaving('flight_count', '>100');
+    }).toModifyQuery({
+      model: flights_model,
+      from,
+      to: {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'having',
+                filter: {
+                  kind: 'filter_string',
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'flight_count',
+                  },
+                  filter: '>100',
+                },
+              },
+            ],
+          },
+        },
+      },
+      malloy: 'run: flights -> { having: flight_count ~ f`>100` }',
+    });
+  });
+  test('add a calculate moving average', () => {
+    const from: Malloy.Query = {
+      definition: {
+        kind: 'arrow',
+        source: {
+          kind: 'source_reference',
+          name: 'flights',
+        },
+        view: {
+          kind: 'segment',
+          operations: [],
+        },
+      },
+    };
+    expect((q: ASTQuery) => {
+      q.getOrAddDefaultSegment().addCalculateMovingAverage(
+        'flight_count_smoothed',
+        'flight_count',
+        [],
+        7,
+        0
+      );
+    }).toModifyQuery({
+      model: flights_model,
+      from,
+      to: {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'calculate',
+                name: 'flight_count_smoothed',
+                field: {
+                  expression: {
+                    kind: 'moving_average',
+                    field_reference: {
+                      name: 'flight_count',
+                      path: [],
+                    },
+                    rows_preceding: 7,
+                    rows_following: 0,
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+      malloy:
+        'run: flights -> { calculate: flight_count_smoothed is avg_moving(flight_count, 7, 0) }',
+    });
+  });
+  test('convert an aggregate to a moving average', () => {
+    const from: Malloy.Query = {
+      definition: {
+        kind: 'arrow',
+        source: {
+          kind: 'source_reference',
+          name: 'flights',
+        },
+        view: {
+          kind: 'segment',
+          operations: [
+            {
+              kind: 'group_by',
+              field: {
+                expression: {
+                  kind: 'field_reference',
+                  name: 'carrier',
+                },
+              },
+            },
+            {
+              kind: 'aggregate',
+              field: {
+                expression: {
+                  kind: 'field_reference',
+                  name: 'flight_count',
+                  path: [],
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+    expect((q: ASTArrowQueryDefinition) => {
+      const segment = q.getOrAddDefaultSegment();
+      const aggregateOperation = segment.operations.index(
+        1
+      ) as ASTAggregateViewOperation;
+      aggregateOperation.convertToCalculateMovingAverage(
+        'flight_count_7d',
+        7,
+        0,
+        ['carrier']
+      );
+    }).toModifyQuery({
+      model: flights_model,
+      from,
+      to: {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'group_by',
+                field: {
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'carrier',
+                  },
+                },
+              },
+              {
+                kind: 'calculate',
+                name: 'flight_count_7d',
+                field: {
+                  expression: {
+                    kind: 'moving_average',
+                    field_reference: {
+                      name: 'flight_count',
+                      path: [],
+                    },
+                    rows_preceding: 7,
+                    rows_following: 0,
+                    partition_fields: [
+                      {
+                        name: 'carrier',
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+      malloy: `run: flights -> {
+  group_by: carrier
+  calculate: flight_count_7d is avg_moving(flight_count, 7, 0) { partition_by: carrier }
+}`,
     });
   });
   test('add a date group by', () => {
@@ -1421,6 +1830,70 @@ describe('query builder', () => {
           }`,
       });
     });
+    test('remove and add complex tag', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'group_by',
+                field: {
+                  expression: {
+                    kind: 'field_reference',
+                    name: 'test_field_with_annotations',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        const gb = q
+          .getOrAddDefaultSegment()
+          .getGroupBy('test_field_with_annotations')!;
+        gb.removeTagProperty(['line_chart']);
+        gb.setTagProperty(['bar_chart']);
+      }).toModifyQuery({
+        model: flights_model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 'flights',
+            },
+            view: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'group_by',
+                  field: {
+                    annotations: [{value: '# -line_chart bar_chart\n'}],
+                    expression: {
+                      kind: 'field_reference',
+                      name: 'test_field_with_annotations',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        malloy: dedent`
+          run: flights -> {
+            # -line_chart bar_chart
+            group_by: test_field_with_annotations
+          }`,
+      });
+    });
     test('add tag to query', () => {
       const from: Malloy.Query = {
         definition: {
@@ -1460,6 +1933,89 @@ describe('query builder', () => {
         `,
       });
     });
+    test('repeatedly add a tag property to a query', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        q.setTagProperty(['a']);
+        q.setTagProperty(['b']);
+      }).toModifyQuery({
+        model: flights_model,
+        from,
+        to: {
+          annotations: [{value: '# a b\n'}],
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 'flights',
+            },
+            view: {
+              kind: 'segment',
+              operations: [],
+            },
+          },
+        },
+        malloy: dedent`
+          # a b
+          run: flights -> { }
+        `,
+      });
+    });
+
+    test('remove then add a tag property to a query', () => {
+      const from: Malloy.Query = {
+        annotations: [{value: '# a\n'}],
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        q.removeTagProperty(['a']);
+        q.setTagProperty(['b']);
+      }).toModifyQuery({
+        model: flights_model,
+        from,
+        to: {
+          annotations: [{value: '# b\n'}],
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 'flights',
+            },
+            view: {
+              kind: 'segment',
+              operations: [],
+            },
+          },
+        },
+        malloy: dedent`
+          # b
+          run: flights -> { }
+        `,
+      });
+    });
+
     test('clear an inherited tag', () => {
       const from: Malloy.Query = {
         definition: {
@@ -2051,9 +2607,17 @@ describe('query builder', () => {
           date: new Date('2020-01-01 10:00:00+00:00'),
           granularity: 'month',
         });
+        source.setParameter('short_date_param', {
+          date: new Date('0123-01-01 10:00:00+00:00'),
+          granularity: 'day',
+        });
         source.setParameter('timestamp_param', {
           date: new Date('2020-01-01 10:00:00+00:00'),
           granularity: 'minute',
+        });
+        source.setParameter('filter_param', {
+          kind: 'filter_expression_literal',
+          filter_expression_value: '7 days',
         });
         source.setParameter('null_param', null);
       }).toModifyQuery({
@@ -2078,7 +2642,15 @@ describe('query builder', () => {
               type: {kind: 'date_type'},
             },
             {
+              name: 'short_date_param',
+              type: {kind: 'date_type'},
+            },
+            {
               name: 'timestamp_param',
+              type: {kind: 'timestamp_type'},
+            },
+            {
+              name: 'filter_param',
               type: {kind: 'timestamp_type'},
             },
             {
@@ -2116,11 +2688,26 @@ describe('query builder', () => {
                   },
                 },
                 {
+                  name: 'short_date_param',
+                  value: {
+                    kind: 'date_literal',
+                    date_value: '0123-01-01 10:00:00',
+                    granularity: 'day',
+                  },
+                },
+                {
                   name: 'timestamp_param',
                   value: {
                     kind: 'timestamp_literal',
                     timestamp_value: '2020-01-01 10:00:00',
                     granularity: 'minute',
+                  },
+                },
+                {
+                  name: 'filter_param',
+                  value: {
+                    kind: 'filter_expression_literal',
+                    filter_expression_value: '7 days',
                   },
                 },
                 {
@@ -2141,10 +2728,787 @@ describe('query builder', () => {
             number_param is 7,
             boolean_param is true,
             date_param is @2020-01,
-            timestamp_param is @2020-01-01 18:00,
+            short_date_param is @0123-01-01,
+            timestamp_param is @2020-01-01 10:00,
+            filter_param is f\`7 days\`,
             null_param is null
           ) -> { }
         `,
+      });
+    });
+  });
+  test('add parameter twice overrides', () => {
+    const from: Malloy.Query = {
+      definition: {
+        kind: 'arrow',
+        source: {kind: 'source_reference', name: 'foo'},
+        view: {
+          kind: 'segment',
+          operations: [],
+        },
+      },
+    };
+    expect((q: ASTQuery) => {
+      const source = q.definition.as
+        .ArrowQueryDefinition()
+        .source.as.ReferenceQueryArrowSource();
+      source.setParameter('string_param', 'COOL');
+      source.setParameter('string_param', 'COOLER');
+    }).toModifyQuery({
+      source: {
+        name: 'foo',
+        schema: {fields: []},
+        parameters: [
+          {
+            name: 'string_param',
+            type: {kind: 'string_type'},
+          },
+        ],
+      },
+      from,
+      to: {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'foo',
+            parameters: [
+              {
+                name: 'string_param',
+                value: {kind: 'string_literal', string_value: 'COOLER'},
+              },
+            ],
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      },
+      malloy: dedent`
+        run: foo(string_param is "COOLER") -> { }
+      `,
+    });
+  });
+
+  describe('isRunnable', () => {
+    test('empty arrow segment is not runnable', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'nest',
+                name: 'Nest',
+                view: {
+                  definition: {
+                    kind: 'segment',
+                    operations: [],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      };
+      const query = new ASTQuery({
+        query: from,
+        source: flights_model.entries.at(-1) as Malloy.SourceInfo,
+      });
+      expect(query.isRunnable()).toBe(false);
+    });
+    test('view with refinement with no fields is runnable', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'refinement',
+            base: {
+              kind: 'view_reference',
+              name: 'top_carriers',
+            },
+            refinement: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'order_by',
+                  field_reference: {
+                    name: 'carrier',
+                  },
+                },
+              ],
+            },
+          },
+        },
+      };
+      const query = new ASTQuery({
+        query: from,
+        source: flights_model.entries.at(-1) as Malloy.SourceInfo,
+      });
+      expect(query.isRunnable()).toBe(true);
+    });
+    test('view with base as partial view and refinement with fields is runnable', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'refinement',
+            base: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'limit',
+                  limit: 10,
+                },
+              ],
+            },
+            refinement: {
+              kind: 'view_reference',
+              name: 'top_carriers',
+            },
+          },
+        },
+      };
+      const query = new ASTQuery({
+        query: from,
+        source: flights_model.entries.at(-1) as Malloy.SourceInfo,
+      });
+      expect(query.isRunnable()).toBe(true);
+    });
+    test('view refinement with no fields anywhere is not runnable', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 'flights',
+          },
+          view: {
+            kind: 'refinement',
+            base: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'limit',
+                  limit: 10,
+                },
+              ],
+            },
+            refinement: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'limit',
+                  limit: 2,
+                },
+              ],
+            },
+          },
+        },
+      };
+      const query = new ASTQuery({
+        query: from,
+        source: flights_model.entries.at(-1) as Malloy.SourceInfo,
+      });
+      expect(query.isRunnable()).toBe(false);
+    });
+    test('query with empty refinement is runnable', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'refinement',
+          base: {
+            kind: 'query_reference',
+            name: 'flights_by_carrier',
+          },
+          refinement: {
+            kind: 'segment',
+            operations: [
+              {
+                kind: 'limit',
+                limit: 10,
+              },
+            ],
+          },
+        },
+      };
+      const query = new ASTQuery({
+        query: from,
+        model: {
+          entries: [
+            {
+              kind: 'query',
+              name: 'flights_by_carrier',
+              schema: {
+                fields: [
+                  {
+                    kind: 'dimension',
+                    name: 'carrier',
+                    type: {kind: 'string_type'},
+                  },
+                  {
+                    kind: 'dimension',
+                    name: 'flight_count',
+                    type: {kind: 'number_type'},
+                  },
+                ],
+              },
+            },
+          ],
+          anonymous_queries: [],
+        },
+      });
+      expect(query.isRunnable()).toBe(true);
+    });
+  });
+  describe('insertion order', () => {
+    const model: Malloy.ModelInfo = {
+      entries: [
+        {
+          kind: 'source',
+          name: 's',
+          schema: {
+            fields: [
+              {kind: 'dimension', name: 'd1', type: {kind: 'number_type'}},
+              {kind: 'dimension', name: 'd2', type: {kind: 'number_type'}},
+              {kind: 'dimension', name: 'd3', type: {kind: 'number_type'}},
+              {kind: 'measure', name: 'm1', type: {kind: 'number_type'}},
+              {kind: 'measure', name: 'm2', type: {kind: 'number_type'}},
+              {kind: 'measure', name: 'm3', type: {kind: 'number_type'}},
+              {kind: 'view', name: 'v1', schema: {fields: []}},
+              {kind: 'view', name: 'v2', schema: {fields: []}},
+              {kind: 'view', name: 'v3', schema: {fields: []}},
+            ],
+          },
+        },
+      ],
+      anonymous_queries: [],
+    };
+    function group_by(name: string): Malloy.ViewOperationWithGroupBy {
+      return {
+        kind: 'group_by',
+        field: {
+          expression: {
+            kind: 'field_reference',
+            name,
+          },
+        },
+      };
+    }
+    function aggregate(name: string): Malloy.ViewOperationWithAggregate {
+      return {
+        kind: 'aggregate',
+        field: {
+          expression: {
+            kind: 'field_reference',
+            name,
+          },
+        },
+      };
+    }
+    function nest(name: string): Malloy.ViewOperationWithNest {
+      return {
+        kind: 'nest',
+        view: {
+          definition: {
+            kind: 'view_reference',
+            name,
+          },
+        },
+      };
+    }
+    test('add an aggregate after adding some group bys', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        const segment = q.getOrAddDefaultSegment();
+        segment.addGroupBy('d1');
+        segment.addGroupBy('d2');
+        segment.addAggregate('m1');
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [group_by('d1'), group_by('d2'), aggregate('m1')],
+            },
+          },
+        },
+        malloy: dedent`
+          run: s -> {
+            group_by:
+              d1
+              d2
+            aggregate: m1
+          }
+        `,
+      });
+    });
+    test('add GB, AGG, GB', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        const segment = q.getOrAddDefaultSegment();
+        segment.addGroupBy('d1');
+        segment.addAggregate('m1');
+        segment.addGroupBy('d2');
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [group_by('d1'), group_by('d2'), aggregate('m1')],
+            },
+          },
+        },
+        malloy: dedent`
+          run: s -> {
+            group_by:
+              d1
+              d2
+            aggregate: m1
+          }
+        `,
+      });
+    });
+    test('add GB, NEST, AGG', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        const segment = q.getOrAddDefaultSegment();
+        segment.addGroupBy('d1');
+        segment.addNest('v1');
+        segment.addAggregate('m1');
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [group_by('d1'), aggregate('m1'), nest('v1')],
+            },
+          },
+        },
+        malloy: dedent`
+          run: s -> {
+            group_by: d1
+            aggregate: m1
+            nest: v1
+          }
+        `,
+      });
+    });
+    test('add GB, LIMIT, AGG', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        const segment = q.getOrAddDefaultSegment();
+        segment.addGroupBy('d1');
+        segment.setLimit(10);
+        segment.addAggregate('m1');
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [
+                group_by('d1'),
+                aggregate('m1'),
+                {kind: 'limit', limit: 10},
+              ],
+            },
+          },
+        },
+        malloy: dedent`
+          run: s -> {
+            group_by: d1
+            aggregate: m1
+            limit: 10
+          }
+        `,
+      });
+    });
+    test('add HAVING, WHERE, GROUP BY, LIMIT', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        const segment = q.getOrAddDefaultSegment();
+        segment.addHaving('m1', '> 10');
+        segment.addWhere('d1', '> 10');
+        segment.addGroupBy('d2');
+        segment.setLimit(10);
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [
+                group_by('d2'),
+                {
+                  kind: 'where',
+                  filter: {
+                    kind: 'filter_string',
+                    filter: '> 10',
+                    expression: {
+                      kind: 'field_reference',
+                      name: 'd1',
+                    },
+                  },
+                },
+                {
+                  kind: 'having',
+                  filter: {
+                    kind: 'filter_string',
+                    filter: '> 10',
+                    expression: {
+                      kind: 'field_reference',
+                      name: 'm1',
+                    },
+                  },
+                },
+                {kind: 'limit', limit: 10},
+              ],
+            },
+          },
+        },
+        malloy: dedent`
+          run: s -> {
+            group_by: d2
+            where: d1 ~ f\`> 10\`
+            having: m1 ~ f\`> 10\`
+            limit: 10
+          }
+        `,
+      });
+    });
+  });
+  describe('record support', () => {
+    const model: Malloy.ModelInfo = {
+      entries: [
+        {
+          kind: 'source',
+          name: 's',
+          schema: {
+            fields: [
+              {
+                kind: 'dimension',
+                name: 'r1',
+                type: {
+                  kind: 'record_type',
+                  fields: [
+                    {name: 'd1', type: {kind: 'string_type'}},
+                    {name: 'd2', type: {kind: 'string_type'}},
+                  ],
+                },
+              },
+              {
+                kind: 'dimension',
+                name: 'rr1',
+                type: {
+                  kind: 'array_type',
+                  element_type: {
+                    kind: 'record_type',
+                    fields: [
+                      {name: 'd1', type: {kind: 'string_type'}},
+                      {name: 'd2', type: {kind: 'string_type'}},
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+      anonymous_queries: [],
+    };
+    test('add a group by of a field in a record field', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        q.getOrAddDefaultSegment().addGroupBy('d1', ['r1']);
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'group_by',
+                  field: {
+                    expression: {
+                      kind: 'field_reference',
+                      name: 'd1',
+                      path: ['r1'],
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        malloy: 'run: s -> { group_by: r1.d1 }',
+      });
+    });
+    test('add a group by of a field in a repeated record field', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        q.getOrAddDefaultSegment().addGroupBy('d1', ['rr1']);
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'group_by',
+                  field: {
+                    expression: {
+                      kind: 'field_reference',
+                      name: 'd1',
+                      path: ['rr1'],
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        malloy: 'run: s -> { group_by: rr1.d1 }',
+      });
+    });
+    test('add a where to a field in a record field', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        q.getOrAddDefaultSegment().addWhere('d1', ['r1'], 'WN, AA');
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'where',
+                  filter: {
+                    kind: 'filter_string',
+                    expression: {
+                      kind: 'field_reference',
+                      name: 'd1',
+                      path: ['r1'],
+                    },
+                    filter: 'WN, AA',
+                  },
+                },
+              ],
+            },
+          },
+        },
+        malloy: 'run: s -> { where: r1.d1 ~ f`WN, AA` }',
+      });
+    });
+    test('add a where to a field in a repeated record field', () => {
+      const from: Malloy.Query = {
+        definition: {
+          kind: 'arrow',
+          source: {
+            kind: 'source_reference',
+            name: 's',
+          },
+          view: {
+            kind: 'segment',
+            operations: [],
+          },
+        },
+      };
+      expect((q: ASTQuery) => {
+        q.getOrAddDefaultSegment().addWhere('d1', ['rr1'], 'WN, AA');
+      }).toModifyQuery({
+        model,
+        from,
+        to: {
+          definition: {
+            kind: 'arrow',
+            source: {
+              kind: 'source_reference',
+              name: 's',
+            },
+            view: {
+              kind: 'segment',
+              operations: [
+                {
+                  kind: 'where',
+                  filter: {
+                    kind: 'filter_string',
+                    expression: {
+                      kind: 'field_reference',
+                      name: 'd1',
+                      path: ['rr1'],
+                    },
+                    filter: 'WN, AA',
+                  },
+                },
+              ],
+            },
+          },
+        },
+        malloy: 'run: s -> { where: rr1.d1 ~ f`WN, AA` }',
       });
     });
   });

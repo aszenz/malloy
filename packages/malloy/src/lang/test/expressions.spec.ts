@@ -35,6 +35,7 @@ import {
   errorMessage,
   warningMessage,
   warning,
+  TEST_DIALECT,
 } from './test-translator';
 import './parse-expects';
 
@@ -50,6 +51,7 @@ describe('expressions', () => {
       expect(tQuery).toBeDefined();
       const tField = getQueryFieldDef(tQuery!.pipeline[0], 'tts');
       expect(tField['timeframe']).toEqual(unit);
+      expect(`now.${unit}`).compilesTo(`{timeTrunc-${unit} {now}}`);
     });
 
     const dateTF = [['week', 'month', 'quarter', 'year']];
@@ -220,6 +222,25 @@ describe('expressions', () => {
         '{{ad >= @2020-01-01} and {ad < @2021-01-01}}'
       );
     });
+    test('date = date compiles to =', () => {
+      expect('ad = @2020-01-01').compilesTo('{ad = @2020-01-01}');
+    });
+    test('timestamp = date compiles to range', () => {
+      expect('ats = @2020-01-01').compilesTo(
+        '{{ats >= @2020-01-01 00:00:00} and {ats < @2020-01-02 00:00:00}}'
+      );
+    });
+    test('timestamp = timestamp compiles to =', () => {
+      expect('ats = @2020-01-01 10:00:00').compilesTo(
+        '{ats = @2020-01-01 10:00:00}'
+      );
+    });
+    // TODO timestamp literals to the second have no granularity, and therefore no "next" to compute range
+    test.skip('timestamp ? timestamp compiles to range', () => {
+      expect('ats ? @2020-01-01 10:00:00').compilesTo(
+        '{{ats >= @2020-01-01 10:00:00} and {ats < {+second @2020-01-01 10:00:00 1}}}'
+      );
+    });
     test('apply followed by another condition', () => {
       expect('ai ? (10 | 20) and ai is not null').toLog(
         errorMessage("no viable alternative at input 'ai'")
@@ -240,6 +261,9 @@ describe('expressions', () => {
     });
     test('can apply range to date', () => {
       expect(expr`ad ? @2001 for 1 day`).toTranslate();
+    });
+    test('can apply for range to timestamptz', () => {
+      expect(expr`atstz ? ats for 1 day `).toTranslate();
     });
     const noOffset = ['second', 'minute', 'hour'];
 
@@ -468,10 +492,24 @@ describe('expressions', () => {
       );
     });
 
-    test('string_agg_distinct order by cannot specify expression', () => {
+    test('string_agg_distinct order by can specify expression', () => {
       expect(markSource`
         ##! experimental { aggregate_order_by }
         run: a -> {
+          group_by: ai
+          aggregate: x is string_agg_distinct(astr) { order_by: ai }
+        }
+      `).toTranslate();
+    });
+
+    // This test requires `supportsOrderBy: 'only_default'` in the dialect blueprint
+    // When we moved TEST_DIALECT to use duckdb so we could test timestamptz,
+    // this test started failing. As some future point we need to somehow both
+    // test "can" and "cannot"
+    test('string_agg_distinct order by cannot specify expression', () => {
+      expect(markSource`
+        ##! experimental { aggregate_order_by }
+        run: bq_a -> {
           group_by: ai
           aggregate: x is string_agg_distinct(astr) { order_by: ai }
         }
@@ -612,6 +650,34 @@ describe('expressions', () => {
           aggregate: x5 is string_agg(astr) { order_by: ai asc, ai }
         }
       `).toTranslate();
+    });
+
+    describe('grouped_by:', () => {
+      test('grouped_by of dimension', () => {
+        expect(markSource`
+          ##! experimental { aggregate_order_by grouped_by }
+          source: aext is a extend {
+            measure: aisum is ai.sum() { grouped_by: astr }
+          }
+        `).toTranslate();
+      });
+      test('grouped_by of measure', () => {
+        expect(markSource`
+          ##! experimental { aggregate_order_by grouped_by }
+          source: aext is a extend {
+            measure: c is count()
+            measure: aisum is ai.sum() { grouped_by: ${'c'} }
+          }
+        `).toLog(errorMessage('`grouped_by:` field must be a dimension'));
+      });
+      test('grouped_by of self', () => {
+        expect(markSource`
+          ##! experimental { aggregate_order_by grouped_by }
+          source: aext is a extend {
+            measure: aisum is ai.sum() { grouped_by: aisum }
+          }
+        `).toLog(errorMessage('aisum is not defined'));
+      });
     });
   });
 
@@ -797,6 +863,18 @@ describe('expressions', () => {
           aggregate: v is f.sum()
         }
       `).toTranslate();
+    });
+    test('shows the correct error message when the longest overlap between the join usages is length zero', () => {
+      expect(markSource`
+    source: testcase is a extend {
+      join_one: a on true
+
+      measure: value is sum(a.ai * ai)
+    }
+      `).toLog;
+      errorMessage(
+        'Join path is required for this calculation; use `a.sum(a.ai * ai)` or `source.sum(a.ai * ai)` to get a result weighted with respect to `source`'
+      );
     });
     test('sum(inline.column)', () => {
       expect(modelX`sum(inline.column)`).toLog(
@@ -1491,9 +1569,227 @@ describe('sql native fields in schema', () => {
     test('sql cast illegal type name', () => {
       expect(expr`astr::"stuff 'n' things"`).toLog(
         errorMessage(
-          "Cast type `stuff 'n' things` is invalid for standardsql dialect"
+          `Cast type \`stuff 'n' things\` is invalid for ${TEST_DIALECT} dialect`
         )
       );
+    });
+
+    describe('malloy cast types', () => {
+      test('cast to string', () => {
+        expect(expr`ai::string`).toTranslate();
+      });
+      test('cast to number', () => {
+        expect(expr`astr::number`).toTranslate();
+      });
+      test('cast to boolean', () => {
+        expect(expr`ai::boolean`).toTranslate();
+      });
+      test('cast to date', () => {
+        expect(expr`ats::date`).toTranslate();
+      });
+      test('cast to timestamp', () => {
+        expect(expr`ad::timestamp`).toTranslate();
+      });
+      test('cast to timestamptz', () => {
+        expect(expr`ats::timestamptz`).toTranslate();
+      });
+    });
+  });
+});
+
+describe('number subtype propagation', () => {
+  // Test fields: ai (integer), af (float), abig (bigint)
+  // Helper to get numberType from ExprValue
+  function getNumberType(
+    result: ReturnType<BetaExpression['generated']>
+  ): string | undefined {
+    if (result.type === 'number') {
+      return result.numberType;
+    }
+    return undefined;
+  }
+
+  describe('arithmetic operations', () => {
+    test('integer + integer preserves integer subtype', () => {
+      const e = new BetaExpression('ai + ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('integer');
+    });
+
+    test('integer - integer preserves integer subtype', () => {
+      const e = new BetaExpression('ai - ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('integer');
+    });
+
+    test('integer * integer preserves integer subtype', () => {
+      const e = new BetaExpression('ai * ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('integer');
+    });
+
+    test('bigint + integer returns bigint subtype', () => {
+      const e = new BetaExpression('abig + ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    test('integer + bigint returns bigint subtype', () => {
+      const e = new BetaExpression('ai + abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    test('bigint + bigint returns bigint subtype', () => {
+      const e = new BetaExpression('abig + abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    test('bigint * integer returns bigint subtype', () => {
+      const e = new BetaExpression('abig * ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    test('float + integer returns float subtype', () => {
+      const e = new BetaExpression('af + ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('float');
+    });
+
+    test('float + bigint returns float subtype', () => {
+      const e = new BetaExpression('af + abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('float');
+    });
+
+    test('integer / integer returns float subtype', () => {
+      const e = new BetaExpression('ai / ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('float');
+    });
+
+    test('bigint / integer returns float subtype', () => {
+      const e = new BetaExpression('abig / ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('float');
+    });
+
+    test('integer % integer returns float subtype', () => {
+      const e = new BetaExpression('ai % ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('float');
+    });
+  });
+
+  describe('unary operations', () => {
+    test('unary minus preserves integer subtype', () => {
+      const e = new BetaExpression('-ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('integer');
+    });
+
+    test('unary minus preserves bigint subtype', () => {
+      const e = new BetaExpression('-abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+  });
+
+  describe('pick/case statements', () => {
+    test('pick with same integer subtypes preserves integer', () => {
+      const e = new BetaExpression('pick ai when true else ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('integer');
+    });
+
+    test('pick with same bigint subtypes preserves bigint', () => {
+      const e = new BetaExpression('pick abig when true else abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    test('pick with mixed integer/bigint subtypes strips subtype', () => {
+      const e = new BetaExpression('pick abig when true else ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBeUndefined();
+    });
+
+    test('pick with mixed float/integer subtypes strips subtype', () => {
+      const e = new BetaExpression('pick af when true else ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBeUndefined();
+    });
+  });
+
+  describe('coalesce operations', () => {
+    test('coalesce with same integer subtypes preserves integer', () => {
+      const e = new BetaExpression('ai ?? ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('integer');
+    });
+
+    test('coalesce with same bigint subtypes preserves bigint', () => {
+      const e = new BetaExpression('abig ?? abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    test('coalesce with mixed integer/bigint subtypes strips subtype', () => {
+      const e = new BetaExpression('abig ?? ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBeUndefined();
+    });
+
+    test('coalesce with mixed float/integer subtypes strips subtype', () => {
+      const e = new BetaExpression('af ?? ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBeUndefined();
     });
   });
 });

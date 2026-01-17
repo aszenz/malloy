@@ -6,11 +6,13 @@
  */
 
 import {For, Show} from 'solid-js';
-import {applyRenderer} from '../apply-renderer';
-import {createVirtualizer, Virtualizer} from '@tanstack/solid-virtual';
+import {applyRenderer} from '@/component/renderer/apply-renderer';
+import type {Virtualizer} from '@tanstack/solid-virtual';
+import {createVirtualizer} from '@tanstack/solid-virtual';
+import type {Field, RecordCell, RecordOrRepeatedRecordCell} from '@/data_tree';
+import {MalloyViz} from '@/api/malloy-viz';
+import styles from './dashboard.css?raw';
 import {useConfig} from '../render';
-import dashboardCss from './dashboard.css?raw';
-import {Field, RecordCell, RecordOrRepeatedRecordCell} from '../../data_tree';
 
 function DashboardItem(props: {
   field: Field;
@@ -86,6 +88,7 @@ export function Dashboard(props: {
   data: RecordOrRepeatedRecordCell;
   scrollEl?: HTMLElement;
 }) {
+  MalloyViz.addStylesheet(styles);
   const field = props.data.field;
   const tag = field.tag;
   const dashboardTag = tag.tag('dashboard');
@@ -97,7 +100,7 @@ export function Dashboard(props: {
 
   const dimensions = () =>
     field.fields.filter(f => {
-      return !f.isHidden() && f.isAtomic() && f.wasDimension();
+      return !f.isHidden() && f.isBasic() && f.wasDimension();
     });
 
   const nonDimensions = () => {
@@ -106,9 +109,9 @@ export function Dashboard(props: {
 
     for (const f of field.fields) {
       if (f.isHidden()) continue;
-      if (f.isAtomic() && f.wasCalculation()) {
+      if (f.isBasic() && f.wasCalculation()) {
         measureFields.push(f);
-      } else if (!f.isAtomic() || !f.wasDimension()) otherFields.push(f);
+      } else if (!f.isBasic() || !f.wasDimension()) otherFields.push(f);
     }
     return [...measureFields, ...otherFields];
   };
@@ -138,9 +141,6 @@ export function Dashboard(props: {
     });
   }
   const items = virtualizer?.getVirtualItems();
-
-  const config = useConfig();
-  config.addCSSToShadowRoot(dashboardCss);
 
   return (
     <div

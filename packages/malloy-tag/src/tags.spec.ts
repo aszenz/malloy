@@ -21,7 +21,8 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import {TagDict, Tag} from './tags';
+import type {TagDict} from './tags';
+import {Tag} from './tags';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -101,15 +102,15 @@ describe('tagParse to Tag', () => {
       'name.prop={prop2}',
       {name: {properties: {prop: {properties: {prop2: {}}}}}},
     ],
-    ['no yes -no', {yes: {}}],
+    ['no yes -no', {yes: {}, no: {deleted: true}}],
 
     // TODO interesting behavior that removing a non-existant element, or the last element,
     // does not remove the `properties`.
-    ['x -x.y', {x: {properties: {}}}],
-    ['x={y} -x.y', {x: {properties: {}}}],
+    ['x -x.y', {x: {properties: {y: {deleted: true}}}}],
+    ['x={y} -x.y', {x: {properties: {y: {deleted: true}}}}],
 
-    ['x={y z} -x.y', {x: {properties: {z: {}}}}],
-    ['x={y z} x {-y}', {x: {properties: {z: {}}}}],
+    ['x={y z} -x.y', {x: {properties: {z: {}, y: {deleted: true}}}}],
+    ['x={y z} x {-y}', {x: {properties: {z: {}, y: {deleted: true}}}}],
     ['x=1 x {xx=11}', {x: {eq: '1', properties: {xx: {eq: '11'}}}}],
     ['x.y=xx x=1 {...}', {x: {eq: '1', properties: {y: {eq: 'xx'}}}}],
     ['a {b c} a=1', {a: {eq: '1'}}],
@@ -334,6 +335,7 @@ describe('Tag access', () => {
       a: {properties: {dieu: {deleted: true}}},
     });
     expect(ext.toString()).toBe('# hello -goodbye a { -dieu }\n');
+    idempotent(ext);
   });
   test('set with different prefix', () => {
     const base = Tag.withPrefix('#(docs) ');
@@ -346,7 +348,7 @@ describe('Tag access', () => {
     expect(ext.toString()).toBe('#(docs) a = []\n');
     idempotent(ext);
   });
-  test.skip('empty array followed by field', () => {
+  test('empty array followed by field', () => {
     const base = Tag.withPrefix('#(docs) ');
     const ext = base.set(['a'], []).set(['b'], 'foo');
     expect(ext.toString()).toBe('#(docs) a = [] b = foo\n');
@@ -376,6 +378,13 @@ describe('Tag access', () => {
       const base = Tag.withPrefix('#(malloy) ');
       const ext = base.set(['value'], '\\');
       expect(ext.toString()).toBe('#(malloy) value = "\\\\"\n');
+      idempotent(ext);
+    });
+    test('value has a newline', () => {
+      const base = Tag.withPrefix('#(malloy) ');
+      const ext = base.set(['value'], '\n');
+      expect(ext.toString()).toBe('#(malloy) value = "\\n"\n');
+      expect(base.text('value')).toBe('\n');
       idempotent(ext);
     });
     test('value has a double quote', () => {

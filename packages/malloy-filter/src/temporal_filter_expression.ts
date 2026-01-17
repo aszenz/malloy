@@ -5,29 +5,32 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import {
-  FilterParserReponse,
-  isTemporalClause,
+import type {
+  FilterParserResponse,
   Moment,
-  TemporalClause,
+  TemporalFilter,
   Duration,
-} from './filter_clause';
+} from './filter_interface';
+import {isTemporalFilter} from './filter_interface';
 import ftemporal_grammar from './lib/ftemporal_parser';
 import * as nearley from 'nearley';
 import {run_parser} from './nearley_parse';
 
 export const TemporalFilterExpression = {
-  parse(src: string): FilterParserReponse<TemporalClause> {
+  parse(src: string): FilterParserResponse<TemporalFilter> {
+    if (src.match(/^\s*$/)) {
+      return {parsed: null, log: []};
+    }
     const ftemporal_parser = new nearley.Parser(
       nearley.Grammar.fromCompiled(ftemporal_grammar)
     );
     const parse_result = run_parser(src, ftemporal_parser);
-    if (parse_result.parsed && isTemporalClause(parse_result.parsed)) {
+    if (parse_result.parsed && isTemporalFilter(parse_result.parsed)) {
       return {parsed: parse_result.parsed, log: []};
     }
     return {parsed: null, log: parse_result.log};
   },
-  unparse(tc: TemporalClause | null): string {
+  unparse(tc: TemporalFilter | null): string {
     if (tc === null) {
       return '';
     }
@@ -45,9 +48,9 @@ export const TemporalFilterExpression = {
       case 'next':
         return notStr(tc, `${tc.operator} ${durStr(tc)}`);
       case 'before':
-        return notStr(tc, `before ${momentToStr(tc.before)}`);
+        return `${tc.not ? 'starting' : 'before'} ${momentToStr(tc.before)}`;
       case 'after':
-        return notStr(tc, `after ${momentToStr(tc.after)}`);
+        return `${tc.not ? 'through' : 'after'} ${momentToStr(tc.after)}`;
       case 'to':
         return notStr(
           tc,
@@ -67,7 +70,7 @@ export const TemporalFilterExpression = {
   },
 };
 
-function notStr(tc: TemporalClause, s: string): string {
+function notStr(tc: TemporalFilter, s: string): string {
   if ('not' in tc && tc.not) {
     return 'not ' + s;
   }

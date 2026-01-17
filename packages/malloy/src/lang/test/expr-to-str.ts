@@ -5,23 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-import {
-  Expr,
-  exprHasE,
-  exprHasKids,
-  exprIsLeaf,
-} from '../../model/malloy_types';
-
-import {
-  BooleanClause,
-  BooleanFilterExpression,
-  NumberClause,
-  NumberFilterExpression,
-  StringClause,
-  StringFilterExpression,
-  TemporalClause,
-  TemporalFilterExpression,
-} from '@malloydata/malloy-filter';
+import type {Expr} from '../../model/malloy_types';
+import {exprHasE, exprHasKids, exprIsLeaf} from '../../model/malloy_types';
 
 /**
  * Returns a readable shorthand for the an Expr for use in debugging.
@@ -46,14 +31,20 @@ export function exprToStr(e: Expr, symbols: ESymbols): string {
         return ref;
       }
     }
+    case 'parameter':
+      return `{parameter ${e.path}}`;
     case '()':
       return `(${subExpr(e.e)})`;
     case 'numberLiteral':
       return `${e.literal}`;
     case 'stringLiteral':
       return `{"${e.literal}"}`;
-    case 'timeLiteral':
+    case 'dateLiteral':
       return `@${e.literal}`;
+    case 'timestampLiteral':
+      return e.timezone ? `@${e.literal}[${e.timezone}]` : `@${e.literal}`;
+    case 'timestamptzLiteral':
+      return `@${e.literal}[${e.timezone}]`;
     case 'recordLiteral': {
       const parts: string[] = [];
       for (const [name, val] of Object.entries(e.kids)) {
@@ -112,31 +103,13 @@ export function exprToStr(e: Expr, symbols: ESymbols): string {
       return sql;
     }
     case 'filterMatch': {
-      let filterText = '';
-      switch (e.dataType) {
-        case 'string':
-          filterText = StringFilterExpression.unparse(e.filter as StringClause);
-          break;
-        case 'number':
-          filterText = NumberFilterExpression.unparse(e.filter as NumberClause);
-          break;
-        case 'date':
-        case 'timestamp':
-          filterText = TemporalFilterExpression.unparse(
-            e.filter as TemporalClause
-          );
-          break;
-        case 'boolean':
-          filterText = BooleanFilterExpression.unparse(
-            e.filter as BooleanClause
-          );
-          break;
-        default:
-          filterText = 'UNKOWN-FILTER';
-      }
       const fType = `${e.dataType[0].toUpperCase()}${e.dataType.slice(1)}`;
-      return `{filter${fType} ${subExpr(e.e)} | ${filterText}}`;
+      return `{filter${fType} ${subExpr(e.kids.expr)} | ${subExpr(
+        e.kids.filterExpr
+      )}}`;
     }
+    case 'filterLiteral':
+      return `${e.filterSrc}`;
   }
   if (exprHasKids(e) && e.kids['left'] && e.kids['right']) {
     return `{${subExpr(e.kids['left'])} ${e.node} ${subExpr(e.kids['right'])}}`;

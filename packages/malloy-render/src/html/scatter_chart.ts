@@ -22,15 +22,15 @@
  */
 
 import {HTMLCartesianChartRenderer} from './cartesian_chart';
-import {
+import type {
   LineChartRenderOptions,
   ScatterChartRenderOptions,
   StyleDefaults,
 } from './data_styles';
-import {RendererOptions} from './renderer_types';
-import {Renderer} from './renderer';
+import type {RendererOptions} from './renderer_types';
+import type {Renderer} from './renderer';
 import {RendererFactory} from './renderer_factory';
-import {Cell, Field} from '../data_tree';
+import type {Cell, Field} from '../data_tree';
 
 export class HTMLScatterChartRenderer extends HTMLCartesianChartRenderer {
   getMark(): 'point' {
@@ -51,7 +51,11 @@ export class HTMLScatterChartRenderer extends HTMLCartesianChartRenderer {
   }
 
   getDataValue(data: Cell): Date | string | number | null {
-    if (data.isNull() || data.isTime() || data.isString() || data.isNumber()) {
+    if (data.isNull()) {
+      return null;
+    } else if (data.isTime() || data.isString()) {
+      return data.value;
+    } else if (data.isNumber()) {
       return data.value;
     } else {
       throw new Error('Invalid field type for scatter chart.');

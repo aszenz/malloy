@@ -28,7 +28,7 @@ type MalloyInterfaceType =
       fields: Record<string, MalloyInterfaceFieldType>;
     }
   | {name: string; type: 'union'; options: Record<string, string>}
-  | {name: string; type: 'enum'; values: string[]};
+  | {name: string; type: 'enum'; values: Record<string, number>};
 
 const types: Record<string, MalloyInterfaceType> = {};
 
@@ -42,14 +42,15 @@ for (const file of fs.readdirSync('./generated-types')) {
   );
   const actualTypes = lines.slice(firstTypeLine, firstNonTypeLine).join('\n');
   const isAnEnum = actualTypes.match(
-    /export enum ([A-Za-z]+) {\n( {4}([A-Z_]+) = \d+,?\n)+}/
+    /export enum ([A-Za-z]+) {\n( {4}([A-Z_0-9]+) = \d+,?\n)+}/
   );
   if (isAnEnum) {
     const name = isAnEnum[1];
-    const values: string[] = [];
-    const matches = actualTypes.matchAll(/ {4}([A-Z_]+) = \d+/g);
+    const values: Record<string, number> = {};
+    const matches = actualTypes.matchAll(/ {4}([A-Z_0-9]+) = (\d+)/g);
     for (const match of matches) {
-      values.push(match[1].toLowerCase());
+      const [name, valueString] = [match[1].toLowerCase(), match[2]];
+      values[name] = parseInt(valueString);
     }
     types[name] = {
       type: 'enum',
@@ -85,7 +86,7 @@ for (const file of fs.readdirSync('./generated-types')) {
     const name = nameMatch[1];
     const fields: Record<string, MalloyInterfaceFieldType> = {};
     const fieldMatches = actualTypes.matchAll(
-      / {4}([a-z_]+)(\?)?: (?:([a-z]+)|([A-Za-z]+)\.[A-Za-z]+|(?:Array<([a-z]+)>)|(?:Array<([A-Za-z]+)\.[A-Za-z]+>));/g
+      / {4}([a-z_]+)(\?)?: (?:([a-z]+)|([A-Za-z]+)\.[A-Za-z]+|I([A-Za-z]+)|(?:Array<([a-z]+)>)|(?:Array<([A-Za-z]+)\.[A-Za-z]+>)|(?:Array<I([A-Za-z]+)>));/g
     );
     for (const fieldMatch of fieldMatches) {
       const [
@@ -93,8 +94,10 @@ for (const file of fs.readdirSync('./generated-types')) {
         optionalQ,
         basicType,
         specialType,
+        recursiveType,
         arrayBasicType,
         arraySpecialType,
+        arrayRecursiveType,
       ] = [
         fieldMatch[1],
         fieldMatch[2],
@@ -102,11 +105,14 @@ for (const file of fs.readdirSync('./generated-types')) {
         fieldMatch[4],
         fieldMatch[5],
         fieldMatch[6],
+        fieldMatch[7],
+        fieldMatch[8],
       ];
       const optional = optionalQ === '?';
       const type =
         (basicType && {type: basicType, optional, array: false}) ??
         (specialType && {type: specialType, optional, array: false}) ??
+        (recursiveType && {type: recursiveType, optional, array: false}) ??
         (arrayBasicType && {
           type: arrayBasicType,
           array: true,
@@ -114,6 +120,11 @@ for (const file of fs.readdirSync('./generated-types')) {
         }) ??
         (arraySpecialType && {
           type: arraySpecialType,
+          array: true,
+          optional,
+        }) ??
+        (arrayRecursiveType && {
+          type: arrayRecursiveType,
           array: true,
           optional,
         });
@@ -152,7 +163,7 @@ type MalloyInterfaceType =
       fields: Record<string, MalloyInterfaceFieldType>;
     }
   | {name: string; type: 'union'; options: Record<string, string>}
-  | {name: string; type: 'enum'; values: string[]};
+  | {name: string; type: 'enum'; values: Record<string, number>};
 `);
 
 console.log(
@@ -172,7 +183,7 @@ for (const typeName in types) {
   const type = types[typeName];
   if (type.type === 'enum') {
     console.log(
-      `export type ${type.name} = ${type.values
+      `export type ${type.name} = ${Object.keys(type.values)
         .map(v => `'${v}'`)
         .join(' | ')};\n`
     );

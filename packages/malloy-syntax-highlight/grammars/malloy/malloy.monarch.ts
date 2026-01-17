@@ -133,7 +133,7 @@ export const monarch: Monaco.IMonarchLanguage = {
       [/'/, {next: '@string_quoted_single_end', token: 'string.quoted'}],
       [/"/, {next: '@string_quoted_double_end', token: 'string.quoted'}],
       [/"""/, {next: '@string_quoted_triple_end', token: 'string.quoted'}],
-      [/[r|\/]'/, {next: '@string_regexp_end', token: 'string.regexp'}],
+      [/[r\/]'/, {next: '@string_regexp_end', token: 'string.regexp'}],
     ],
     string_quoted_single_end: [
       [/'/, {next: '@pop', token: 'string.quoted'}],
@@ -201,6 +201,8 @@ export const monarch: Monaco.IMonarchLanguage = {
       [/\bexcept\b/, 'keyword.control.except'],
       [/\bsource\b/, 'keyword.control.source'],
       [/\bgroup_by\b/, 'keyword.control.group_by'],
+      [/\bdrill\b/, 'keyword.control.drill'],
+      [/\bgrouped_by\b/, 'keyword.control.grouped_by'],
       [/\bhaving\b/, 'keyword.control.having'],
       [/\bindex\b/, 'keyword.control.index'],
       [/\bjoin_one\b/, 'keyword.control.join_one'],
